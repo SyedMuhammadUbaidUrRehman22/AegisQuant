@@ -13,10 +13,9 @@ from sqlalchemy import Engine, create_engine, text
 
 @pytest.fixture(scope="session")
 def database_url() -> str:
-    value = os.environ.get("AEGISQUANT_TEST_DATABASE_URL") or os.environ.get(
-        "AEGISQUANT_DATABASE_URL"
-    )
-    if value is None:
+    # Never fall back to AEGISQUANT_DATABASE_URL: these fixtures downgrade and truncate the target.
+    value = os.environ.get("AEGISQUANT_TEST_DATABASE_URL")
+    if not value:
         pytest.skip("AEGISQUANT_TEST_DATABASE_URL is not configured")
     return value
 

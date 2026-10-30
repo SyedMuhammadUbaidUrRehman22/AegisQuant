@@ -27,3 +27,10 @@ def test_incomplete_session_is_not_expected() -> None:
     )
 
     assert sessions == ()
+
+
+def test_session_bounds_do_not_depend_on_the_current_date() -> None:
+    calendar = SessionCalendar("XNYS")
+
+    assert calendar.is_session(date(2000, 1, 3))
+    assert not calendar.is_session(date(2000, 1, 1))

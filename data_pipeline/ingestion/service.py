@@ -60,11 +60,14 @@ def _source_digest(root: Path | None = None) -> str:
 def _code_state() -> tuple[str, bool]:
     """Return a Git revision or deterministic runtime-source digest and dirty state."""
 
+    # Resolve from this source tree; the caller's working directory may be another repository.
+    root = Path(__file__).resolve().parents[2]
     try:
         revision = subprocess.run(
             ["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
             check=True,
             capture_output=True,
+            cwd=root,
             text=True,
             timeout=5,
         ).stdout.strip()
@@ -73,6 +76,7 @@ def _code_state() -> tuple[str, bool]:
                 ["git", "-c", "safe.directory=*", "status", "--porcelain"],
                 check=True,
                 capture_output=True,
+                cwd=root,
                 text=True,
                 timeout=5,
             ).stdout.strip()
@@ -118,12 +122,18 @@ class IngestionService:
         *,
         batch_id: UUID | None = None,
         as_of: datetime | None = None,
+        rebase_on_revision: bool = False,
     ) -> BatchIngestionResult:
         """Run instruments independently so one failure cannot corrupt peers."""
 
         resolved_batch_id = batch_id or uuid4()
         results = tuple(
-            self.ingest_one(request, batch_id=resolved_batch_id, as_of=as_of)
+            self.ingest_one(
+                request,
+                batch_id=resolved_batch_id,
+                as_of=as_of,
+                rebase_on_revision=rebase_on_revision,
+            )
             for request in requests
         )
         return BatchIngestionResult(batch_id=resolved_batch_id, results=results)
@@ -134,8 +144,15 @@ class IngestionService:
         *,
         batch_id: UUID | None = None,
         as_of: datetime | None = None,
+        rebase_on_revision: bool = False,
     ) -> IngestionResult:
-        """Execute one fully audited ingestion attempt."""
+        """Execute one fully audited ingestion attempt.
+
+        With ``rebase_on_revision``, a changed price in the overlap with stored bars replaces this
+        attempt with a replay of all stored history. Dividends and splits restate every earlier
+        adjusted close, so persisting only the new range would mix adjustment bases and create
+        false returns.
+        """
 
         resolved_batch_id = batch_id or uuid4()
         run_id = uuid4()
@@ -223,6 +240,27 @@ class IngestionService:
                 raise DataQualityError(
                     f"Batch has {report.critical_count} critical data-quality finding(s)"
                 )
+            phase = "revision_check"
+            if rebase_on_revision and self._repository.has_price_revision(validated.bars):
+                earliest = self._repository.earliest_session(instrument.instrument_id)
+                if earliest is not None and earliest < request.start_date:
+                    self._repository.mark_failed(
+                        run_id,
+                        error_type="AdjustmentBasisRevised",
+                        error_message=f"Superseded by a stored-history replay from {earliest}",
+                        failure_phase=phase,
+                        rows_received=rows_received,
+                        rows_accepted=rows_accepted,
+                        snapshot=snapshot,
+                        normalized_sha256=normalized_hash,
+                        report=report,
+                        status=RunStatus.ABANDONED,
+                    )
+                    return self.ingest_one(
+                        request.model_copy(update={"start_date": earliest}),
+                        batch_id=resolved_batch_id,
+                        as_of=as_of,
+                    )
             phase = "persistence"
             persistence = self._repository.persist_success(
                 run_id=run_id,

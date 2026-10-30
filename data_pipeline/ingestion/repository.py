@@ -61,6 +61,15 @@ class MarketDataRepository:
 
         with self._engine.begin() as connection:
             for seed in seeds:
+                # A corrected venue must update the instrument, not create a second identity.
+                connection.execute(
+                    update(instruments)
+                    .where(
+                        instruments.c.canonical_symbol == seed.canonical_symbol,
+                        instruments.c.venue_mic != seed.venue_mic,
+                    )
+                    .values(venue_mic=seed.venue_mic, updated_at=func.now())
+                )
                 instrument_statement = pg_insert(instruments).values(
                     canonical_symbol=seed.canonical_symbol,
                     name=seed.name,
@@ -243,11 +252,12 @@ class MarketDataRepository:
         snapshot: SnapshotReference | None = None,
         normalized_sha256: str | None = None,
         report: QualityReport | None = None,
+        status: RunStatus = RunStatus.FAILED,
     ) -> None:
-        """Durably close a failed run after its work transaction rolls back."""
+        """Durably close an unsuccessful run after its work transaction rolls back."""
 
         values: dict[str, object] = {
-            "status": RunStatus.FAILED.value,
+            "status": status.value,
             "completed_at": datetime.now(UTC),
             "error_type": error_type[:128],
             "error_message": error_message[:4000],
@@ -458,6 +468,51 @@ class MarketDataRepository:
                 )
             ).scalar_one()
         return cast(date | None, value)
+
+    def earliest_session(self, instrument_id: int, interval_code: str = "1d") -> date | None:
+        """Return the first persisted session, which bounds a full stored-history replay."""
+
+        with self._engine.connect() as connection:
+            value = connection.execute(
+                select(func.min(ohlcv_bars.c.session_date)).where(
+                    ohlcv_bars.c.instrument_id == instrument_id,
+                    ohlcv_bars.c.interval_code == interval_code,
+                )
+            ).scalar_one()
+        return cast(date | None, value)
+
+    def has_price_revision(self, bars: Sequence[CanonicalBar]) -> bool:
+        """Return whether a stored close or adjusted close differs from an incoming bar."""
+
+        if not bars:
+            return False
+        incoming = {
+            (bar.instrument_id, bar.interval_code.value, bar.bar_start_at): (
+                bar.close,
+                bar.adjusted_close,
+            )
+            for bar in bars
+        }
+        statement = select(
+            ohlcv_bars.c.instrument_id,
+            ohlcv_bars.c.interval_code,
+            ohlcv_bars.c.bar_start_at,
+            ohlcv_bars.c.close,
+            ohlcv_bars.c.adjusted_close,
+        ).where(
+            tuple_(
+                ohlcv_bars.c.instrument_id,
+                ohlcv_bars.c.interval_code,
+                ohlcv_bars.c.bar_start_at,
+            ).in_(list(incoming))
+        )
+        with self._engine.connect() as connection:
+            stored = connection.execute(statement).all()
+        return any(
+            incoming[(row.instrument_id, row.interval_code, row.bar_start_at)]
+            != (row.close, row.adjusted_close)
+            for row in stored
+        )
 
     def bars_for_symbol(
         self, canonical_symbol: str, start_date: date, end_date: date

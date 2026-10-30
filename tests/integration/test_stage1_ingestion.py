@@ -54,6 +54,154 @@ def _three_rows() -> tuple[dict[str, str | None], ...]:
     return tuple(source_row(day) for day in (date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4)))
 
 
+class RangeProvider(HistoricalProvider):
+    """Serve stored fixture rows for the requested range, as a vendor's current series would."""
+
+    adapter_version = "test-1"
+    library_version = "test-1"
+
+    def __init__(self, rows: dict[date, dict[str, str | None]]) -> None:
+        self.rows = rows
+        self.fail_from: date | None = None
+
+    def fetch(self, instrument: Instrument, request: IngestionRequest) -> SourceBatch:
+        if self.fail_from is not None and request.start_date <= self.fail_from:
+            raise RuntimeError("injected replay failure")
+        return source_batch(
+            tuple(
+                row
+                for session, row in sorted(self.rows.items())
+                if request.start_date <= session < request.end_date
+            ),
+            start=request.start_date,
+            end=request.end_date,
+        )
+
+
+_SESSIONS = (date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4))
+_NEXT_SESSION = date(2024, 1, 5)
+
+
+def _incremental_after_dividend(
+    clean_engine: Engine, tmp_path: Path
+) -> tuple[MarketDataRepository, IngestionService, RangeProvider, IngestionRequest]:
+    """Store three bars, then restate them as a vendor does when a dividend goes ex."""
+
+    repository = MarketDataRepository(clean_engine)
+    repository.seed_instruments(STAGE_1_UNIVERSE)
+    provider = RangeProvider({day: source_row(day, adjusted_close="100") for day in _SESSIONS})
+    service = _service(clean_engine, provider, tmp_path)
+    initial = service.ingest_one(
+        IngestionRequest(canonical_symbol="SPY", start_date=_SESSIONS[0], end_date=_NEXT_SESSION),
+        as_of=datetime(2024, 1, 6, tzinfo=UTC),
+    )
+    assert initial.status is RunStatus.SUCCEEDED
+    provider.rows = {
+        **{day: source_row(day, adjusted_close="99") for day in _SESSIONS},
+        _NEXT_SESSION: source_row(_NEXT_SESSION, adjusted_close="99", dividend="1"),
+    }
+    return (
+        repository,
+        service,
+        provider,
+        IngestionRequest(
+            canonical_symbol="SPY", start_date=_SESSIONS[-1], end_date=date(2024, 1, 6)
+        ),
+    )
+
+
+def _adjusted_closes(repository: MarketDataRepository) -> list[str]:
+    rows = repository.bars_for_symbol("SPY", _SESSIONS[0], date(2024, 1, 6))
+    return [f"{row['adjusted_close']:.2f}" for row in rows]
+
+
+@pytest.mark.database
+def test_incremental_replays_history_when_overlap_shows_a_new_adjustment_basis(
+    clean_engine: Engine, tmp_path: Path
+) -> None:
+    repository, service, _, request = _incremental_after_dividend(clean_engine, tmp_path)
+
+    result = service.ingest_one(
+        request, as_of=datetime(2024, 1, 7, tzinfo=UTC), rebase_on_revision=True
+    )
+
+    assert result.status is RunStatus.SUCCEEDED
+    assert _adjusted_closes(repository) == ["99.00"] * 4
+    assert result.persistence is not None
+    assert (result.persistence.inserted, result.persistence.updated) == (1, 3)
+    with clean_engine.connect() as connection:
+        runs = tuple(
+            connection.execute(
+                text(
+                    "SELECT status, error_type, requested_start FROM ingestion_runs "
+                    "ORDER BY started_at"
+                )
+            )
+        )
+    assert [tuple(run) for run in runs] == [
+        ("succeeded", None, _SESSIONS[0]),
+        ("abandoned", "AdjustmentBasisRevised", _SESSIONS[-1]),
+        ("succeeded", None, _SESSIONS[0]),
+    ]
+
+
+@pytest.mark.database
+def test_failed_history_replay_keeps_one_basis_and_retries_next_time(
+    clean_engine: Engine, tmp_path: Path
+) -> None:
+    repository, service, provider, request = _incremental_after_dividend(clean_engine, tmp_path)
+    as_of = datetime(2024, 1, 7, tzinfo=UTC)
+
+    provider.fail_from = _SESSIONS[0]
+    failed = service.ingest_one(request, as_of=as_of, rebase_on_revision=True)
+    assert failed.status is RunStatus.FAILED
+    assert _adjusted_closes(repository) == ["100.00"] * 3
+
+    provider.fail_from = None
+    retried = service.ingest_one(request, as_of=as_of, rebase_on_revision=True)
+    assert retried.status is RunStatus.SUCCEEDED
+    assert _adjusted_closes(repository) == ["99.00"] * 4
+
+
+@pytest.mark.database
+def test_incremental_without_revision_only_appends(clean_engine: Engine, tmp_path: Path) -> None:
+    repository = MarketDataRepository(clean_engine)
+    repository.seed_instruments(STAGE_1_UNIVERSE)
+    provider = RangeProvider({day: source_row(day) for day in (*_SESSIONS, _NEXT_SESSION)})
+    service = _service(clean_engine, provider, tmp_path)
+    service.ingest_one(
+        IngestionRequest(canonical_symbol="SPY", start_date=_SESSIONS[0], end_date=_NEXT_SESSION),
+        as_of=datetime(2024, 1, 6, tzinfo=UTC),
+    )
+
+    result = service.ingest_one(
+        IngestionRequest(
+            canonical_symbol="SPY", start_date=_SESSIONS[-1], end_date=date(2024, 1, 6)
+        ),
+        as_of=datetime(2024, 1, 7, tzinfo=UTC),
+        rebase_on_revision=True,
+    )
+
+    assert result.persistence is not None
+    assert (result.persistence.inserted, result.persistence.unchanged) == (1, 1)
+    with clean_engine.connect() as connection:
+        assert connection.scalar(text("SELECT count(*) FROM ingestion_runs")) == 2
+
+
+@pytest.mark.database
+def test_reseeding_a_corrected_venue_keeps_one_instrument_identity(clean_engine: Engine) -> None:
+    repository = MarketDataRepository(clean_engine)
+    (original,) = repository.seed_instruments(
+        (STAGE_1_UNIVERSE[0].model_copy(update={"venue_mic": "XNAS"}),)
+    )
+
+    (corrected,) = repository.seed_instruments(STAGE_1_UNIVERSE[:1])
+
+    assert corrected.instrument_id == original.instrument_id
+    assert corrected.venue_mic == STAGE_1_UNIVERSE[0].venue_mic
+    assert repository.integrity_summary()["instruments"] == 1
+
+
 @pytest.mark.database
 def test_same_and_overlapping_loads_are_idempotent_and_corrections_explicit(
     clean_engine: Engine, tmp_path: Path

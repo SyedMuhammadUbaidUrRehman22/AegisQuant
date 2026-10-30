@@ -6,8 +6,9 @@ import argparse
 import json
 import os
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import create_engine
 
@@ -40,7 +41,9 @@ def _parser() -> argparse.ArgumentParser:
     selection.add_argument("--full", action="store_true", help="ingest all approved symbols")
     selection.add_argument("--symbols", nargs="+", help="ingest an approved symbol subset")
     ingest.add_argument("--start", type=_date, help="inclusive date; defaults to configured start")
-    ingest.add_argument("--end", type=_date, help="exclusive date; defaults to today")
+    ingest.add_argument(
+        "--end", type=_date, help="exclusive date; defaults to today on the exchange's clock"
+    )
     ingest.add_argument(
         "--incremental",
         action="store_true",
@@ -112,6 +115,12 @@ def _resolve_start_date(
     return start_date
 
 
+def _default_end_date(timezone: str, now: datetime | None = None) -> date:
+    """Return the exchange-local date; as an exclusive end it omits any in-progress session."""
+
+    return (now or datetime.now(UTC)).astimezone(ZoneInfo(timezone)).date()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Execute one Stage 1 operational command."""
 
@@ -139,10 +148,11 @@ def main(argv: list[str] | None = None) -> int:
 
     repository.seed_instruments(STAGE_1_UNIVERSE)
     settings = load_settings()
-    end_date = arguments.end or date.today()
+    repository.abandon_stale_runs(older_than_seconds=settings.data_pipeline.stale_run_after_seconds)
     requests: list[IngestionRequest] = []
     for symbol in _selected_symbols(arguments):
         instrument = repository.get_instrument(symbol)
+        end_date = arguments.end or _default_end_date(instrument.timezone)
         start_date = _resolve_start_date(
             repository,
             instrument.instrument_id,
@@ -150,10 +160,15 @@ def main(argv: list[str] | None = None) -> int:
             requested_start=arguments.start,
             incremental=arguments.incremental,
         )
+        if arguments.incremental and start_date >= end_date:
+            print(
+                f"{symbol}: stored through {start_date}; nothing before {end_date}", file=sys.stderr
+            )
+            continue
         requests.append(
             IngestionRequest(canonical_symbol=symbol, start_date=start_date, end_date=end_date)
         )
-    result = service.ingest_batch(requests)
+    result = service.ingest_batch(requests, rebase_on_revision=arguments.incremental)
     report_path = write_batch_report(result, arguments.report_dir)
     print(result.model_dump_json(indent=2))
     print(f"quality_report={report_path}")

@@ -8,10 +8,13 @@ from functools import lru_cache
 import exchange_calendars as xcals
 import pandas as pd
 
+# The library default starts 20 years before today, which moves valid history with the wall clock.
+CALENDAR_START = "1990-01-01"
+
 
 @lru_cache(maxsize=8)
 def _calendar(code: str) -> xcals.ExchangeCalendar:
-    return xcals.get_calendar(code)
+    return xcals.get_calendar(code, start=CALENDAR_START)
 
 
 class SessionCalendar:

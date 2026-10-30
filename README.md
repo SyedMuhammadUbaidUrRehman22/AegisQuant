@@ -158,7 +158,9 @@ python -m data_pipeline inspect
 ```
 
 Replace the example end date as needed. It is always exclusive; omitting it safely requests through
-the prior civil day. Each instrument has an independent audit record and transaction. Provider
+the prior civil day on the exchange's clock. `--incremental` replays all stored history for a symbol
+when its overlapping session shows a changed close or adjusted close, because dividends and splits
+restate earlier adjusted prices. Each instrument has an independent audit record and transaction. Provider
 responses are stored as immutable, checksum-verified snapshots under `data/raw/`, and batch quality
 reports are written under `data/reports/`; both directories are deliberately ignored by Git. Compose
 persists `/app/data` in its `market_data` named volume, while host CLI runs use the local directory.
@@ -202,6 +204,9 @@ python -m ruff format --check .
 python -m mypy
 python -m pytest
 ```
+
+Database-marked tests run only when `AEGISQUANT_TEST_DATABASE_URL` is set. They downgrade and
+truncate that database, so point it at a disposable one, never at data you want to keep.
 
 GitHub Actions also starts the pinned TimescaleDB image, applies the migration, and executes the
 database-marked integration and idempotency tests. Ordinary tests use deterministic fixtures and do

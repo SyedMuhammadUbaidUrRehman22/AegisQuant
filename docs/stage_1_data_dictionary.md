@@ -63,6 +63,12 @@ Corrections change only rows whose canonical values differ, set `source_correcti
 correcting ingestion run, and update `updated_at`. Prior ingestion runs and immutable raw snapshots remain available
 for audit. Identical replays and overlapping ranges preserve canonical values and timestamps.
 
+Dividends and splits restate every earlier adjusted close, so stored prices must share one adjustment
+basis. An incremental run whose overlap shows a changed `close` or `adjusted_close` is recorded as
+`abandoned` with `error_type = AdjustmentBasisRevised`, and a new run replays all stored history in one
+transaction. If that replay fails, stored values are untouched and the next incremental run detects
+the revision again. A manual ingest over part of the stored history does not trigger this replay.
+
 ### `corporate_actions`
 
 Positive dividends, stock-split ratios, and capital-gain distributions keyed by instrument,

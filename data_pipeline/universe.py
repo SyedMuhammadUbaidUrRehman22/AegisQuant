@@ -35,7 +35,7 @@ STAGE_1_UNIVERSE: tuple[InstrumentSeed, ...] = (
     _etf("TLT", "iShares 20+ Year Treasury Bond ETF", "XNAS"),
     _etf("IEF", "iShares 7-10 Year Treasury Bond ETF", "XNAS"),
     _etf("SHY", "iShares 1-3 Year Treasury Bond ETF", "XNAS"),
-    _etf("LQD", "iShares iBoxx Investment Grade Corporate Bond ETF", "XNAS"),
+    _etf("LQD", "iShares iBoxx Investment Grade Corporate Bond ETF", "ARCX"),
     _etf("HYG", "iShares iBoxx High Yield Corporate Bond ETF", "ARCX"),
     _etf("GLD", "SPDR Gold Shares", "ARCX"),
     _etf("SLV", "iShares Silver Trust", "ARCX"),

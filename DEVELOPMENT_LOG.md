@@ -1765,3 +1765,37 @@ including the online PostgreSQL matrix and independent review, passes. The bluep
 full-universe/full-history coverage criterion cannot be claimed until Stage 1 supplies a complete
 canonical production dataset on which to run `python -m feature_engineering --as-of <timestamp>
 --validate`. Stage 3 remains out of scope.
+
+---
+
+## Stage 1 defect audit - 2026-10-30
+
+A review of Stages 0-2 found defects the passing suite did not cover. Each was reproduced first, and
+each fix has a regression test except the test-fixture and dependency changes, which were checked
+directly.
+
+- **Incremental ingestion mixed adjustment bases.** Dividends and splits restate earlier adjusted
+  closes, but `--incremental` stored only the new range. A $1 dividend left stored closes of
+  `[100, 100, 99, 99]`, a false -1% return, in a run that reported success. A revised overlap now
+  abandons the attempt (`AdjustmentBasisRevised`) and replays all stored history in one transaction.
+  Rows already stored by earlier incremental runs stay mixed until a full replay is run.
+- **Integration fixtures could destroy a real database.** They fell back to
+  `AEGISQUANT_DATABASE_URL`, the variable documented for migrations, and then downgraded to base. They
+  now require `AEGISQUANT_TEST_DATABASE_URL`; CI sets it.
+- **Default end date used the machine's clock.** East of New York, the date could roll over during
+  the session, so the in-progress bar was requested and failed quality validation for every symbol.
+  The default now uses the exchange-local date.
+- **Interrupted runs stayed `running` forever.** `abandon_stale_runs` was never called. Ingest now
+  calls it with `stale_run_after_seconds`.
+- **A current symbol aborted the batch.** An incremental start on or after the end date raised an
+  uncaught validation error before any symbol ran. That symbol is now skipped with a stderr note.
+- **Calendar bounds moved with the wall clock.** The library default rejects dates more than 20 years
+  old, so the configured 2008 start would have begun failing in 2028. The calendar now starts in 1990.
+- **LQD had the wrong venue.** It was recorded as `XNAS`; Yahoo reports NYSE Arca, so it is now `ARCX`.
+  Re-seeding updates the existing row, because a changed venue previously hit a unique violation.
+- **Git provenance followed the working directory.** Running from another repository recorded that
+  repository's revision. `_code_state` now runs Git from this source tree.
+- **`numpy` was imported but undeclared.** It is now pinned in `pyproject.toml` at the locked version.
+
+`regime_detection/hmm/` and `tests/unit/test_regime_hmm.py` were in progress in a concurrent Codex
+session during this audit. They were not changed or validated here.
