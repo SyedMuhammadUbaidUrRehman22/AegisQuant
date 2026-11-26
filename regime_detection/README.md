@@ -24,7 +24,21 @@ standardizes and fits on training rows only, scores the test block as
 `log p(train + test) - log p(train)` per observation, always includes a one-state baseline, and
 reports mean filtered-state occupancy over the test block.
 
+## Persistence (migration `20261126_05`)
+
+- `regime_models`: one immutable row per fit, keyed by a SHA-256 of model name/version,
+  instrument, full Stage 2 feature identities, config hash, training-data hash and training
+  window. Parameters (including train-only standardization) are stored as JSONB and round-trip
+  float64 exactly. Re-saving an identical fit is a no-op; a different payload under the same key
+  raises.
+- `regime_history`: long format, one row per `(model_key, probability_kind, bar_end_at, state)`,
+  with `probability_kind` in `filtered`/`smoothed`. Rows are immutable; rewriting one with a
+  different value raises and rolls back the call.
+- `RegimeRepository.read_point_in_time` returns filtered probabilities only, and only from models
+  with `trained_through < bar_end_at`. Per bar, the qualifying model with the latest cutoff
+  supplies every state. A model family with two fits sharing a cutoff is rejected as ambiguous.
+
 ## Not yet implemented
 
-`regime_history` migration and persistence, model serialization/versioning, restart-stability
-reporting, non-Gaussian emissions, and the evaluation notebook.
+A materialization command that fits per fold and writes history, restart-stability reporting,
+non-Gaussian emissions, data-dictionary entries, and the evaluation notebook.
