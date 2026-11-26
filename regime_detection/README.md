@@ -14,7 +14,17 @@ Stage 3 research logic; serving adapters remain under `services/` (Stage 10).
 - Label-switching mitigation: states are ordered by ascending variance of feature 0, so feature 0
   should be a volatility-like emission.
 
+`regime_detection.features.build_emission_matrix` pivots rows from
+`FeatureRepository.read_as_of` into a per-instrument emission matrix. It drops only the leading
+warmup and raises on any later missing value rather than bridging the gap. Default emissions are
+20-day annualized volatility (column 0) and the daily log return.
+
+`regime_detection.evaluation.rolling_origin_evaluate` runs expanding-window folds. Each fold
+standardizes and fits on training rows only, scores the test block as
+`log p(train + test) - log p(train)` per observation, always includes a one-state baseline, and
+reports mean filtered-state occupancy over the test block.
+
 ## Not yet implemented
 
-Feature-table loader, rolling-origin evaluation harness, `regime_history` migration and
-persistence, model serialization/versioning, non-Gaussian emissions, and the evaluation notebook.
+`regime_history` migration and persistence, model serialization/versioning, restart-stability
+reporting, non-Gaussian emissions, and the evaluation notebook.
