@@ -87,3 +87,44 @@ def test_filtered_probabilities_ignore_future_observations() -> None:
     # Smoothed posteriors do depend on the future, which is why they are research-only.
     gap = np.abs(smoothed_proba(model, obs)[:300] - smoothed_proba(model, obs[:300]))
     assert gap.max() > 0.0
+
+
+def test_gaussian_fit_outputs_are_pinned() -> None:
+    # Regression pin for refactors of the shared recursions. The values were produced by the
+    # original implementation; the tolerance only absorbs cross-platform BLAS rounding.
+    obs, _ = _two_state_series(400, seed=21)
+    model = fit_gaussian_hmm(obs[:300], 2, n_restarts=2, seed=5, max_iter=60, tol=1e-8)
+
+    def pinned(actual: object, expected: object) -> None:
+        np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=1e-9, atol=1e-12)
+
+    assert (model.n_iter, model.converged) == (15, True)
+    pinned(model.log_likelihood, 770.240924146487)
+    pinned(model.means, [[0.000251428053337756], [0.007309104897241481]])
+    pinned(model.variances, [[0.00010268772240291108], [0.001776165146059445]])
+    pinned(
+        model.transmat,
+        [[0.9579807077149871, 0.04201929228501294], [0.073448844834712, 0.926551155165288]],
+    )
+    pinned(model.startprob, [0.9999999999234929, 7.650714863595637e-11])
+    pinned(score(model, obs), 1078.1189058130324)
+    pinned(
+        filtered_proba(model, obs)[[0, 150, 399]],
+        [
+            [0.9999999999024032, 9.759679470263754e-11],
+            [0.9526833429174504, 0.04731665708253031],
+            [0.9790710429795274, 0.020928957020359112],
+        ],
+    )
+    pinned(
+        smoothed_proba(model, obs)[[0, 150, 399]],
+        [
+            [0.9999999999852207, 1.4291580186420981e-11],
+            [0.9944375516207781, 0.00556244837888908],
+            [0.9790710429795274, 0.020928957020359112],
+        ],
+    )
+    path = viterbi(model, obs)
+    assert int(path.sum()) == 98
+    switches = [8, 24, 52, 56, 90, 115, 157, 167, 186, 189, 195, 223, 290, 302]
+    assert np.flatnonzero(np.diff(path)).tolist() == switches
