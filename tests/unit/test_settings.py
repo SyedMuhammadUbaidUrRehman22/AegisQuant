@@ -6,7 +6,13 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import make_url
 
-from config.settings import RegimeDetectionSettings, load_settings
+from config.settings import (
+    RegimeDetectionSettings,
+    RepresentationLearningSettings,
+    load_settings,
+)
+from data_pipeline.universe import STAGE_1_UNIVERSE
+from feature_engineering.registry import FeatureRegistry
 
 
 def test_development_configuration_layers_over_base() -> None:
@@ -111,3 +117,44 @@ def test_regime_detection_settings_reject_invalid_values(
 
     with pytest.raises(ValidationError, match=message):
         RegimeDetectionSettings.model_validate(payload)
+
+
+def test_representation_learning_defaults_cover_the_universe_and_stage_2_features() -> None:
+    """Stage 4 trains on every universe instrument and all five Stage 2 features by default."""
+
+    settings = load_settings("dev", environ={}).representation_learning
+
+    assert settings == load_settings("prod", environ={}).representation_learning
+    assert settings.instruments == tuple(item.canonical_symbol for item in STAGE_1_UNIVERSE)
+    assert set(settings.features) == {item.name for item in FeatureRegistry().all()}
+    assert settings.sequence_length == 20
+    assert settings.checkpoint_dir.parts[0] == "data"
+    # About 4,690 usable origins in 2008-2026 after the 60-session warm-up, window and horizon.
+    blocks = (
+        settings.initial_training_sessions + settings.validation_sessions + settings.test_sessions
+    )
+    assert (4690 - blocks) // settings.step_sessions + 1 == 11
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"instruments": ("SPY", "SPY")}, "nonempty and unique"),
+        ({"instruments": ("spy",)}, "uppercase"),
+        ({"features": ()}, "at least 1 item"),
+        ({"sequence_length": 1}, "greater than or equal to 2"),
+        ({"validation_sessions": 5}, "greater than or equal to 21"),
+        ({"step_sessions": 100}, "at least test_sessions"),
+        ({"seed": 2**32}, "less than or equal to"),
+        ({"horizon_sessions": 10}, "Extra inputs are not permitted"),
+    ],
+)
+def test_representation_learning_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    """Invalid settings fail validation, and the predeclared horizon cannot be configured."""
+
+    payload = load_settings("dev", environ={}).representation_learning.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        RepresentationLearningSettings.model_validate(payload)

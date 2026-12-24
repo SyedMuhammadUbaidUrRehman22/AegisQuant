@@ -50,3 +50,26 @@ regime_detection:
   # Quarterly refits (63 sessions) on an expanding window after two years (504 sessions).
   refit_interval_sessions: 63
   min_training_sessions: 504
+
+representation_learning:
+  # The target and its five-session horizon are fixed in representation_learning/contracts.py.
+  # One pooled model is fitted across the whole Stage 1 universe.
+  instruments:
+    [SPY, QQQ, IWM, DIA, EFA, EEM, VNQ, TLT, IEF, SHY,
+     LQD, HYG, GLD, SLV, USO, XLE, XLF, XLK, XLP, XLU]
+  features:
+    - adjusted_simple_return_1d
+    - adjusted_log_return_1d
+    - rolling_annualized_volatility_20d
+    - momentum_20d
+    - rolling_correlation_spy_60d
+  sequence_length: 20
+  # Six years of initial training, then yearly validation, test and step blocks. From 2008-01-02 to
+  # late 2026 (about 4,775 sessions) this gives 11 folds with non-overlapping test years.
+  initial_training_sessions: 1512
+  validation_sessions: 252
+  test_sessions: 252
+  step_sessions: 252
+  seed: 0
+  # Model weights stay outside Git and the database; data/ is git-ignored.
+  checkpoint_dir: data/checkpoints/stage_4
