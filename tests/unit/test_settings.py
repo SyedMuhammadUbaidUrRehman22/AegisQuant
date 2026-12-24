@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import make_url
 
 from config.settings import (
+    MonteCarloSettings,
     RegimeDetectionSettings,
     RepresentationLearningSettings,
     load_settings,
@@ -157,3 +158,49 @@ def test_representation_learning_settings_reject_invalid_values(
 
     with pytest.raises(ValidationError, match=message):
         RepresentationLearningSettings.model_validate(payload)
+
+
+def test_monte_carlo_defaults_cover_the_universe_without_drift() -> None:
+    """Stage 5 simulates every universe instrument with zero drift unless told otherwise."""
+
+    settings = load_settings("dev", environ={}).monte_carlo
+
+    assert settings == load_settings("prod", environ={}).monte_carlo
+    assert settings.instruments == tuple(item.canonical_symbol for item in STAGE_1_UNIVERSE)
+    assert settings.drift_policy == "zero"
+    assert (settings.n_paths, settings.n_steps, settings.antithetic) == (10_000, 21, True)
+    assert settings.summary_horizons[-1] == settings.n_steps
+    assert settings.output_dir == Path("data/scenarios/stage_5")
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"instruments": ("SPY", "SPY")}, "nonempty and unique"),
+        ({"instruments": ("spy",)}, "uppercase"),
+        ({"lookback_sessions": 20}, "exceed the number of instruments"),
+        ({"drift_policy": "optimistic"}, "'historical' or 'zero'"),
+        ({"max_regime_staleness_sessions": -1}, "greater than or equal to 0"),
+        ({"n_paths": 9_999}, "even n_paths"),
+        ({"seed": 2**63}, "less than or equal to"),
+        ({"summary_horizons": (1, 22)}, "must not exceed n_steps"),
+        ({"summary_horizons": (0, 5)}, "positive and strictly increasing"),
+        ({"summary_horizons": (5, 1)}, "positive and strictly increasing"),
+        ({"quantiles": (0.0, 0.5)}, "strictly between 0 and 1"),
+        ({"quantiles": (float("nan"),)}, "strictly between 0 and 1"),
+        ({"quantiles": (0.5, 0.1)}, "strictly increasing"),
+        ({"output_dir": Path("artifacts/x")}, "under data/"),
+        ({"output_dir": Path("data/../x")}, "under data/"),
+        ({"output_dir": Path("C:/data/x")}, "under data/"),
+        ({"unexpected": 1}, "Extra inputs are not permitted"),
+    ],
+)
+def test_monte_carlo_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    """Invalid settings fail validation instead of reaching a simulation."""
+
+    payload = load_settings("dev", environ={}).monte_carlo.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        MonteCarloSettings.model_validate(payload)

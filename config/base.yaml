@@ -72,3 +72,26 @@ representation_learning:
   seed: 0
   # Model weights stay outside Git and the database; data/ is git-ignored.
   checkpoint_dir: data/checkpoints/stage_4
+
+monte_carlo:
+  instruments:
+    [SPY, QQQ, IWM, DIA, EFA, EEM, VNQ, TLT, IEF, SHY,
+     LQD, HYG, GLD, SLV, USO, XLE, XLF, XLK, XLP, XLU]
+  # About three years: many more sessions than instruments, so the covariance is well determined.
+  lookback_sessions: 756
+  # Historical mean returns are very noisy estimates, so the default assumes no drift.
+  drift_policy: zero
+  # When regimes are missing or older than the limit, a run falls back to regime-free parameters
+  # and records the reason.
+  regime_conditioning: true
+  max_regime_staleness_sessions: 5
+  n_paths: 10000
+  n_steps: 21
+  antithetic: true
+  seed: 0
+  # Sessions ahead at which cumulative simple returns are summarized; at most n_steps.
+  summary_horizons: [1, 5, 21]
+  quantiles: [0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99]
+  # Runs are deterministic, so paths can be regenerated; summaries and hashes are always stored.
+  store_paths: false
+  output_dir: data/scenarios/stage_5

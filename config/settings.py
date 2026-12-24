@@ -151,6 +151,61 @@ class RepresentationLearningSettings(BaseModel):
         return values
 
 
+class MonteCarloSettings(BaseModel):
+    """Validated settings for Stage 5 scenario runs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instruments: tuple[str, ...] = Field(min_length=1)
+    lookback_sessions: int = Field(ge=2)
+    drift_policy: Literal["historical", "zero"]
+    regime_conditioning: bool
+    max_regime_staleness_sessions: int = Field(ge=0)
+    n_paths: int = Field(ge=1, le=1_000_000)
+    n_steps: int = Field(ge=1, le=2520)
+    antithetic: bool
+    seed: int = Field(ge=0, le=2**63 - 1)
+    summary_horizons: tuple[int, ...] = Field(min_length=1)
+    quantiles: tuple[float, ...] = Field(min_length=1)
+    store_paths: bool
+    output_dir: Path
+
+    @field_validator("instruments")
+    @classmethod
+    def _canonical_symbols(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not value for value in values) or len(set(values)) != len(values):
+            raise ValueError("entries must be nonempty and unique")
+        if any(value != value.upper() for value in values):
+            raise ValueError("instrument symbols must be uppercase canonical symbols")
+        return values
+
+    @field_validator("output_dir")
+    @classmethod
+    def _inside_data(cls, value: Path) -> Path:
+        # data/ is git-ignored; path files can exceed a gigabyte.
+        if value.parts[:1] != ("data",) or ".." in value.parts:
+            raise ValueError("output_dir must be a relative path under data/")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent_ranges(self) -> MonteCarloSettings:
+        # With fewer observations a sample covariance is necessarily singular.
+        if self.lookback_sessions <= len(self.instruments):
+            raise ValueError("lookback_sessions must exceed the number of instruments")
+        if self.antithetic and self.n_paths % 2:
+            raise ValueError("antithetic sampling needs an even n_paths")
+        horizons, quantiles = self.summary_horizons, self.quantiles
+        if tuple(sorted(set(horizons))) != horizons or not 1 <= horizons[0]:
+            raise ValueError("summary_horizons must be positive and strictly increasing")
+        if horizons[-1] > self.n_steps:
+            raise ValueError("summary_horizons must not exceed n_steps")
+        if not all(0 < level < 1 for level in quantiles):
+            raise ValueError("quantiles must lie strictly between 0 and 1")
+        if tuple(sorted(set(quantiles))) != quantiles:
+            raise ValueError("quantiles must be strictly increasing")
+        return self
+
+
 class Settings(BaseModel):
     """Complete validated application settings."""
 
@@ -161,6 +216,7 @@ class Settings(BaseModel):
     data_pipeline: DataPipelineSettings
     regime_detection: RegimeDetectionSettings
     representation_learning: RepresentationLearningSettings
+    monte_carlo: MonteCarloSettings
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
