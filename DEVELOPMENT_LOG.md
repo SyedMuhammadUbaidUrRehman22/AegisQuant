@@ -1799,3 +1799,19 @@ directly.
 
 `regime_detection/hmm/` and `tests/unit/test_regime_hmm.py` were in progress in a concurrent Codex
 session during this audit. They were not changed or validated here.
+
+## Stage 3 completion - 2026-12-24
+
+- **Materialization.** `python -m regime_detection` refits on an expanding window, stores each model
+  with `trained_through`, and writes past-only probabilities for later bars. Replays write nothing;
+  failed refits fall back to the last good model. No migration was needed.
+- **Student-t emissions.** Research only. On SPY, held-out Student-t minus Gaussian was
+  +0.625/+0.241/+0.105/+0.074 nats per observation for 1-4 states. The crisis state's dof sits on the
+  2.1 lower bound. Stored models remain Gaussian.
+- **Evaluation.** 2-5 states beat one iid state in 155 of 156 fold comparisons on SPY, QQQ and TLT.
+  A regime-free VAR(1) beat every state count on all three (mean gain 2.19/2.07/1.98 against at most
+  1.88/1.60/1.31), so the gain is not evidence of regimes beyond persistence.
+- **Default of two states.** BIC chose the largest count offered for every seed and fold, and only
+  two states were restart-stable on all three instruments. A real SPY run with the earlier 2-5 range
+  chose five states at all 24 cutoffs, with label switches at 8 of 15 transitions in its first run.
+- **Open.** Refit diagnostics are logged but not stored, and labels are not remapped across refits.

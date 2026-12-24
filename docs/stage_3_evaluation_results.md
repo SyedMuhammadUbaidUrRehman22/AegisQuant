@@ -13,6 +13,9 @@ Short answers:
   though, and emission column 0 is very persistent. Most of this gain is therefore expected from
   persistence alone. It is not evidence of distinct economic regimes or of trading value (see
   [Interpretation](#interpretation)).
+- **Do they beat a persistence-aware baseline?** No. A Gaussian VAR(1), which has memory but no
+  regimes, had a higher mean held-out log-likelihood than every state count on all three
+  instruments (see [Persistence-aware baseline](#persistence-aware-baseline)).
 - **Were restarts stable?** Yes for 2 states on all three instruments, and for 3 states on TLT.
   No for 3-5 states on SPY and QQQ, and 4-5 states on TLT: with 5 restarts per fit only 1-6 of 8
   seeds reached the best likelihood, and their parameters and Viterbi paths differed. The
@@ -90,6 +93,23 @@ One fold comparison went the other way: SPY with 2 states in fold 10 (test 2022-
 2023-02-03), at -0.1855 per observation. The largest gain was in fold 8 (test 2020-02-05 to
 2021-02-03) for every instrument and state count except TLT with 2 states, whose largest gain was
 in fold 5.
+
+## Persistence-aware baseline
+
+`regime_detection.evaluation.baselines.var1_predictive_ll` fits a first-order vector autoregression
+with diagonal Gaussian residuals on each fold's training rows and scores the same test rows one step
+ahead, in the same standardized units. It was added after the reports above and measured separately
+on the same data hashes and folds. Values are gains over one state per observation.
+
+| Symbol | VAR(1) mean | Median | Min | Max | Folds improved | Best HMM mean (5 states) |
+| --- | --- | --- | --- | --- | --- | --- |
+| SPY | 2.1913 | 2.1869 | 1.5645 | 2.6280 | 13/13 | 1.8834 |
+| QQQ | 2.0690 | 2.0104 | 1.4788 | 2.7529 | 13/13 | 1.6002 |
+| TLT | 1.9769 | 1.8406 | 1.5288 | 3.6248 | 13/13 | 1.3121 |
+
+The HMM's gain over one state is therefore not evidence of regimes beyond persistence. Regime
+probabilities remain a descriptive input whose value has to be shown in a downstream task. The
+materialization default is two states because only that count was restart-stable on all three.
 
 ## State-count selection
 
@@ -184,8 +204,7 @@ This is a description, not a test.
   for TLT. The daily return's is -0.103, -0.090 and -0.030. An iid one-state model cannot use that
   persistence, and any HMM with sticky states can. So the measured gain shows that a persistent
   state model predicts these emissions better than an iid Gaussian. It does not show the states are
-  economically meaningful. It also does not show they beat a persistence-aware baseline (such as an
-  autoregression on volatility), which this report does not include.
+  economically meaningful, and a persistence-aware VAR(1) without regimes predicts them better.
 - **Number of states.** Held-out gain still rose from 4 to 5 states on average, and BIC kept
   falling. More states keep helping, which fits the same explanation: the states increasingly
   approximate a continuous, persistent volatility process.

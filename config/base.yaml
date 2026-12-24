@@ -37,8 +37,10 @@ regime_detection:
   emission_features:
     - rolling_annualized_volatility_20d
     - adjusted_log_return_1d
+  # Two states only: on SPY/QQQ/TLT, BIC always chose the largest count offered, and fits with more
+  # states often changed with the seed. See docs/stage_3_evaluation_results.md.
   min_states: 2
-  max_states: 5
+  max_states: 2
   n_restarts: 5
   seed: 0
   max_iter: 200

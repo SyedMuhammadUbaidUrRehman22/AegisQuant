@@ -84,7 +84,7 @@ def test_regime_detection_defaults_are_loaded_from_base() -> None:
     assert regime == load_settings("prod", environ={}).regime_detection
     assert regime.instruments == ("SPY",)
     assert regime.emission_features[0] == "rolling_annualized_volatility_20d"
-    assert (regime.min_states, regime.max_states) == (2, 5)
+    assert (regime.min_states, regime.max_states) == (2, 2)
     assert regime.min_training_sessions == 504
     assert regime.refit_interval_sessions == 63
 
@@ -93,7 +93,7 @@ def test_regime_detection_defaults_are_loaded_from_base() -> None:
     ("override", "message"),
     [
         ({"min_states": 4, "max_states": 3}, "min_states must not exceed max_states"),
-        ({"min_training_sessions": 6}, "at least twice max_states"),
+        ({"min_training_sessions": 3}, "at least twice max_states"),
         ({"instruments": ("SPY", "SPY")}, "nonempty and unique"),
         ({"instruments": ("spy",)}, "uppercase"),
         ({"emission_features": ()}, "at least 1 item"),

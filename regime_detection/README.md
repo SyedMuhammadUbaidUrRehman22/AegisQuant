@@ -92,9 +92,37 @@ Measured results: `docs/stage_3_evaluation_results.md`.
 
 Column-level contract: `docs/stage_3_data_dictionary.md`.
 
-<!-- S3-A/S3-B sections are added at merge -->
+## Walk-forward materialization
 
-## Not yet implemented
+`python -m regime_detection --as-of <aware ISO-8601> [--instruments SPY ...]`, configured by the
+`regime_detection` section of `config/base.yaml`. Exit codes: 0 all instruments succeeded
+(fallbacks included), 1 any instrument failed, 2 bad arguments.
 
-On this branch: a materialization command that fits per fold and writes `regime_history`, and
-non-Gaussian emissions.
+- Cutoffs sit at emission rows `min_training_sessions - 1 + k * refit_interval_sessions` (defaults
+  504 and 63). The fit at cutoff c uses only rows with `bar_end_at <= c` and `feature_as_of <= c`:
+  train-only z-score, BIC over `min_states..max_states`, seeded multi-restart EM.
+- The default is two states. BIC chose the largest count offered in every measured case, and larger
+  counts were not restart-stable, so widen the range only with that in mind.
+- Filtered probabilities are written only for bars after c up to the next cutoff, from one forward
+  pass with fixed parameters. Smoothed probabilities are never written.
+- History is append-only: existing cutoffs are reused, a repeated `as_of` writes nothing, and no
+  model is created behind bars already served.
+- A failed refit falls back to the last good model and logs `regime.refit_fallback`. Each model and
+  its rows commit in one transaction.
+- `alignment.align_states` matches each fit to its predecessor and logs `regime.label_switch` when
+  the best match reorders canonical labels. Stored labels are not remapped.
+
+## Emission families (research)
+
+`regime_detection.hmm.student_t` mirrors the Gaussian API with multivariate Student-t emissions:
+diagonal scale, one dof per state bounded to [2.1, 200]. `compare_emission_families` scores both
+families on identical folds. Student-t models are not persisted; stored models remain Gaussian.
+
+## Persistence-aware baseline
+
+`regime_detection.evaluation.baselines.var1_predictive_ll` scores a regime-free VAR(1) on the same
+folds. On SPY, QQQ and TLT it beat every Gaussian HMM tested (2-5 states).
+
+## Known gaps
+
+Refit diagnostics (BIC per count, fallback reasons, label-switch mappings) are logged but not stored.
