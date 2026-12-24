@@ -31,6 +31,7 @@ dev = [
     "ruff==0.16.4",
     "types-PyYAML==6.0.12.20260815",
 ]
+ml = ["torch==2.15.0"]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -95,3 +96,13 @@ packages = [
 [[tool.mypy.overrides]]
 module = ["exchange_calendars", "yfinance"]
 ignore_missing_imports = true
+
+# torch is the optional "ml" extra, so type checking must also pass where it is not installed.
+[[tool.mypy.overrides]]
+module = ["torch", "torch.*"]
+ignore_missing_imports = true
+
+# Without torch, nn.Module is Any and cannot be subclassed under strict mode.
+[[tool.mypy.overrides]]
+module = ["representation_learning.models.lstm"]
+disallow_subclassing_any = false
