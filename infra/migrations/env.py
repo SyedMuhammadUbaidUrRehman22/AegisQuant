@@ -11,10 +11,11 @@ from sqlalchemy import engine_from_config, pool
 from config.settings import get_settings
 from data_pipeline.schema.tables import metadata
 from feature_engineering import tables as feature_tables
+from monte_carlo import tables as scenario_tables
 from regime_detection import tables as regime_tables
 from representation_learning import tables as forecast_tables
 
-_ = (feature_tables, regime_tables, forecast_tables)
+_ = (feature_tables, regime_tables, forecast_tables, scenario_tables)
 
 alembic_config = context.config
 
