@@ -3,9 +3,10 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import make_url
 
-from config.settings import load_settings
+from config.settings import RegimeDetectionSettings, load_settings
 
 
 def test_development_configuration_layers_over_base() -> None:
@@ -73,3 +74,40 @@ def test_missing_configuration_directory_fails_loudly(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError, match=r"base\.yaml"):
         load_settings("dev", environ={}, config_dir=tmp_path)
+
+
+def test_regime_detection_defaults_are_loaded_from_base() -> None:
+    """Stage 3 settings come from base.yaml and are shared by both environments."""
+
+    regime = load_settings("dev", environ={}).regime_detection
+
+    assert regime == load_settings("prod", environ={}).regime_detection
+    assert regime.instruments == ("SPY",)
+    assert regime.emission_features[0] == "rolling_annualized_volatility_20d"
+    assert (regime.min_states, regime.max_states) == (2, 5)
+    assert regime.min_training_sessions == 504
+    assert regime.refit_interval_sessions == 63
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"min_states": 4, "max_states": 3}, "min_states must not exceed max_states"),
+        ({"min_training_sessions": 6}, "at least twice max_states"),
+        ({"instruments": ("SPY", "SPY")}, "nonempty and unique"),
+        ({"instruments": ("spy",)}, "uppercase"),
+        ({"emission_features": ()}, "at least 1 item"),
+        ({"tol": float("nan")}, "finite number"),
+        ({"max_states": 9}, "less than or equal to 8"),
+        ({"unexpected": 1}, "Extra inputs are not permitted"),
+    ],
+)
+def test_regime_detection_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    """Invalid regime settings must fail validation instead of reaching the service."""
+
+    payload = load_settings("dev", environ={}).regime_detection.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        RegimeDetectionSettings.model_validate(payload)
