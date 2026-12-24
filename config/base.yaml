@@ -25,3 +25,26 @@ data_pipeline:
   repeated_ohlc_warning_sessions: 3
   volume_spike_warning_multiple: 20.0
   volume_window_sessions: 60
+
+regime_detection:
+  model_name: gaussian_hmm
+  model_version: 1
+  # SPY is the broad U.S. equity benchmark, the universe's correlation benchmark and its deepest,
+  # longest liquid history. Fits are per instrument and cost grows linearly, so add more with
+  # --instruments or here once the SPY history has been reviewed.
+  instruments: [SPY]
+  # Column 0 must be volatility-like: states are ordered by its variance.
+  emission_features:
+    - rolling_annualized_volatility_20d
+    - adjusted_log_return_1d
+  min_states: 2
+  max_states: 5
+  n_restarts: 5
+  seed: 0
+  max_iter: 200
+  tol: 1.0e-4
+  # A state with fewer expected training sessions than this is treated as degenerate.
+  min_state_sessions: 10
+  # Quarterly refits (63 sessions) on an expanding window after two years (504 sessions).
+  refit_interval_sessions: 63
+  min_training_sessions: 504

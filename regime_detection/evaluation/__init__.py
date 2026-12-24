@@ -5,8 +5,13 @@ imported here: worker processes import this package, and keeping it numpy-only k
 """
 
 from regime_detection.evaluation.rolling import (
+    EMISSION_FAMILIES,
+    EmissionFamily,
+    EmissionFamilyComparison,
+    FamilyComparisonRow,
     FoldResult,
     RollingEvaluation,
+    compare_emission_families,
     rolling_origin_evaluate,
 )
 from regime_detection.evaluation.stability import (
@@ -26,12 +31,17 @@ from regime_detection.evaluation.stability import (
 
 __all__ = [
     "DEFAULT_STABILITY_SEEDS",
+    "EMISSION_FAMILIES",
+    "EmissionFamily",
+    "EmissionFamilyComparison",
+    "FamilyComparisonRow",
     "FoldFit",
     "FoldResult",
     "RestartStability",
     "RollingEvaluation",
     "StateCountAgreement",
     "bic_agreement_across_seeds",
+    "compare_emission_families",
     "fit_fold_models",
     "fit_seed_grid",
     "fold_schedule",
