@@ -10,13 +10,27 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
 
-FloatArray = NDArray[np.float64]
-IntArray = NDArray[np.int64]
+# The array aliases and recursions moved to ``_common``; the redundant aliases keep every name
+# that used to live here importable from this module (explicit re-exports under mypy strict).
+from regime_detection.hmm._common import _MIN_LOG as _MIN_LOG
+from regime_detection.hmm._common import FloatArray as FloatArray
+from regime_detection.hmm._common import IntArray as IntArray
+from regime_detection.hmm._common import _backward as _backward
+from regime_detection.hmm._common import (
+    _e_step,
+    _filtered,
+    _forward,
+    _initial_markov_chain,
+    _safe_log,
+    _smoothed,
+    _update_markov_chain,
+    _validate,
+    _viterbi,
+)
+from regime_detection.hmm._common import _logsumexp as _logsumexp
 
 _LOG_2PI = float(np.log(2.0 * np.pi))
-_MIN_LOG = -1e300
 
 
 @dataclass(frozen=True)
@@ -50,27 +64,6 @@ class GaussianHMM:
         return float(-2.0 * self.log_likelihood + self.n_parameters * np.log(self.n_observations))
 
 
-def _logsumexp(values: FloatArray, axis: int) -> FloatArray:
-    peak = np.max(values, axis=axis, keepdims=True)
-    peak = np.where(np.isfinite(peak), peak, 0.0)
-    total = np.log(np.sum(np.exp(values - peak), axis=axis, keepdims=True)) + peak
-    return np.squeeze(total, axis=axis)
-
-
-def _safe_log(values: FloatArray) -> FloatArray:
-    with np.errstate(divide="ignore"):
-        return np.maximum(np.log(values), _MIN_LOG)
-
-
-def _validate(observations: FloatArray) -> FloatArray:
-    array = np.asarray(observations, dtype=np.float64)
-    if array.ndim != 2:
-        raise ValueError("observations must be a 2-D (time, features) array")
-    if not np.all(np.isfinite(array)):
-        raise ValueError("observations must be finite; handle missing values upstream")
-    return array
-
-
 def _emission_logprob(
     observations: FloatArray, means: FloatArray, variances: FloatArray
 ) -> FloatArray:
@@ -78,28 +71,6 @@ def _emission_logprob(
     quad = np.sum(diff**2 / variances[None, :, :], axis=2)
     log_det = np.sum(np.log(variances), axis=1)
     return -0.5 * (observations.shape[1] * _LOG_2PI + log_det[None, :] + quad)  # type: ignore[no-any-return]
-
-
-def _forward(log_b: FloatArray, log_pi: FloatArray, log_a: FloatArray) -> tuple[FloatArray, float]:
-    steps, states = log_b.shape
-    alpha = np.empty((steps, states))
-    transmat = np.exp(log_a)
-    alpha[0] = log_pi + log_b[0]
-    for t in range(1, steps):
-        peak = alpha[t - 1].max()
-        alpha[t] = _safe_log(np.exp(alpha[t - 1] - peak) @ transmat) + peak + log_b[t]
-    return alpha, float(_logsumexp(alpha[-1], axis=0))
-
-
-def _backward(log_b: FloatArray, log_a: FloatArray) -> FloatArray:
-    steps, states = log_b.shape
-    beta = np.zeros((steps, states))
-    transmat = np.exp(log_a)
-    for t in range(steps - 2, -1, -1):
-        nxt = log_b[t + 1] + beta[t + 1]
-        peak = nxt.max()
-        beta[t] = _safe_log(transmat @ np.exp(nxt - peak)) + peak
-    return beta
 
 
 def _order(
@@ -118,10 +89,7 @@ def _initialize(
     variances = np.tile(np.maximum(observations.var(axis=0), variance_floor), (n_states, 1))
     # Spread initial scales so restarts can separate low- and high-variance states.
     variances = variances * rng.uniform(0.3, 2.0, size=(n_states, 1))
-    stay = 0.9
-    transmat = np.full((n_states, n_states), (1.0 - stay) / max(n_states - 1, 1))
-    np.fill_diagonal(transmat, stay if n_states > 1 else 1.0)
-    startprob = np.full(n_states, 1.0 / n_states)
+    startprob, transmat = _initial_markov_chain(n_states)
     return startprob, transmat, means, np.maximum(variances, variance_floor)
 
 
@@ -141,20 +109,8 @@ def _fit_once(
     iterations = 0
     for iterations in range(1, max_iter + 1):
         log_b = _emission_logprob(observations, means, variances)
-        log_pi, log_a = _safe_log(pi), _safe_log(a)
-        alpha, log_likelihood = _forward(log_b, log_pi, log_a)
-        beta = _backward(log_b, log_a)
-        gamma = np.exp(alpha + beta - log_likelihood)
-        if steps > 1:
-            log_xi = (
-                alpha[:-1, :, None] + log_a[None] + (log_b[1:] + beta[1:])[:, None, :]
-            ) - log_likelihood
-            xi_sum = np.exp(_logsumexp(log_xi, axis=0))
-        else:
-            xi_sum = np.zeros((n_states, n_states))
-        pi = gamma[0] / gamma[0].sum()
-        row = xi_sum.sum(axis=1, keepdims=True)
-        a = np.where(row > 0, xi_sum / np.where(row > 0, row, 1.0), 1.0 / n_states)
+        gamma, xi_sum, log_likelihood = _e_step(log_b, _safe_log(pi), _safe_log(a))
+        pi, a = _update_markov_chain(gamma, xi_sum)
         weight = gamma.sum(axis=0)[:, None]
         safe_weight = np.maximum(weight, 1e-12)
         means = gamma.T @ observations / safe_weight
@@ -232,8 +188,7 @@ def filtered_proba(model: GaussianHMM, observations: FloatArray) -> FloatArray:
 
     data = _validate(observations)
     log_b = _emission_logprob(data, model.means, model.variances)
-    alpha, _ = _forward(log_b, _safe_log(model.startprob), _safe_log(model.transmat))
-    return np.exp(alpha - _logsumexp(alpha, axis=1)[:, None])
+    return _filtered(log_b, _safe_log(model.startprob), _safe_log(model.transmat))
 
 
 def smoothed_proba(model: GaussianHMM, observations: FloatArray) -> FloatArray:
@@ -241,10 +196,7 @@ def smoothed_proba(model: GaussianHMM, observations: FloatArray) -> FloatArray:
 
     data = _validate(observations)
     log_b = _emission_logprob(data, model.means, model.variances)
-    log_a = _safe_log(model.transmat)
-    alpha, total = _forward(log_b, _safe_log(model.startprob), log_a)
-    beta = _backward(log_b, log_a)
-    return np.exp(alpha + beta - total)
+    return _smoothed(log_b, _safe_log(model.startprob), _safe_log(model.transmat))
 
 
 def viterbi(model: GaussianHMM, observations: FloatArray) -> IntArray:
@@ -252,17 +204,4 @@ def viterbi(model: GaussianHMM, observations: FloatArray) -> IntArray:
 
     data = _validate(observations)
     log_b = _emission_logprob(data, model.means, model.variances)
-    log_a = _safe_log(model.transmat)
-    steps, states = log_b.shape
-    delta = np.empty((steps, states))
-    back = np.zeros((steps, states), dtype=np.int64)
-    delta[0] = _safe_log(model.startprob) + log_b[0]
-    for t in range(1, steps):
-        scores = delta[t - 1][:, None] + log_a
-        back[t] = np.argmax(scores, axis=0)
-        delta[t] = np.max(scores, axis=0) + log_b[t]
-    path = np.empty(steps, dtype=np.int64)
-    path[-1] = int(np.argmax(delta[-1]))
-    for t in range(steps - 2, -1, -1):
-        path[t] = back[t + 1, path[t + 1]]
-    return path
+    return _viterbi(log_b, _safe_log(model.startprob), _safe_log(model.transmat))
