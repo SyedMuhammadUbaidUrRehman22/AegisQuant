@@ -1,1 +1,1 @@
-"""Monte Carlo simulation package reserved for Stage 5."""
+"""Monte Carlo simulation package for Stage 5 scenarios."""

@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
 from data_pipeline.schema import AssetClass, CanonicalBar, Instrument, SourceBatch
@@ -137,3 +138,47 @@ def canonical_bar(
         contract_version=contract_version,
         quality_flags=quality_flags,
     )
+
+
+REGIME_FEATURES = ("rolling_annualized_volatility_20d", "adjusted_log_return_1d")
+
+
+def regime_feature_rows(
+    sessions: int,
+    *,
+    instrument_id: int = 1,
+    seed: int = 0,
+    block: int = 40,
+    warmup: int = 3,
+    start: datetime = datetime(2024, 1, 2, 21, tzinfo=UTC),
+) -> list[dict[str, object]]:
+    """Stage 2-shaped rows for two volatility regimes that alternate every ``block`` sessions.
+
+    Feature 0 is volatility-like (calm ~0.10, stressed ~0.30) and is missing for the first
+    ``warmup`` sessions, as a rolling window would be; feature 1 is a daily return.
+    """
+
+    rng = np.random.default_rng(seed)
+    stressed = (np.arange(sessions) // block) % 2 == 1
+    volatility = np.where(stressed, 0.30, 0.10) + np.where(stressed, 0.03, 0.01) * (
+        rng.standard_normal(sessions)
+    )
+    returns = np.where(stressed, 0.02, 0.005) * rng.standard_normal(sessions)
+    rows: list[dict[str, object]] = []
+    for offset in range(sessions):
+        stamp = start + timedelta(days=offset)
+        for name, value in zip(
+            REGIME_FEATURES,
+            (None if offset < warmup else float(volatility[offset]), float(returns[offset])),
+            strict=True,
+        ):
+            rows.append(
+                {
+                    "instrument_id": instrument_id,
+                    "feature_name": name,
+                    "bar_end_at": stamp,
+                    "feature_as_of": stamp,
+                    "value": value,
+                }
+            )
+    return rows

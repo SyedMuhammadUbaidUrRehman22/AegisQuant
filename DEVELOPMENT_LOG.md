@@ -1799,3 +1799,46 @@ directly.
 
 `regime_detection/hmm/` and `tests/unit/test_regime_hmm.py` were in progress in a concurrent Codex
 session during this audit. They were not changed or validated here.
+
+## Stage 3 completion - 2026-12-24
+
+- **Materialization.** `python -m regime_detection` refits on an expanding window, stores each model
+  with `trained_through`, and writes past-only probabilities for later bars. Replays write nothing;
+  failed refits fall back to the last good model. No migration was needed.
+- **Student-t emissions.** Research only. On SPY, held-out Student-t minus Gaussian was
+  +0.625/+0.241/+0.105/+0.074 nats per observation for 1-4 states. The crisis state's dof sits on the
+  2.1 lower bound. Stored models remain Gaussian.
+- **Evaluation.** 2-5 states beat one iid state in 155 of 156 fold comparisons on SPY, QQQ and TLT.
+  A regime-free VAR(1) beat every state count on all three (mean gain 2.19/2.07/1.98 against at most
+  1.88/1.60/1.31), so the gain is not evidence of regimes beyond persistence.
+- **Default of two states.** BIC chose the largest count offered for every seed and fold, and only
+  two states were restart-stable on all three instruments. A real SPY run with the earlier 2-5 range
+  chose five states at all 24 cutoffs, with label switches at 8 of 15 transitions in its first run.
+- **Open.** Refit diagnostics are logged but not stored, and labels are not remapped across refits.
+
+## Stage 4 completion - 2026-12-24
+
+- **Scope.** Windowed dataset, purged rolling-origin folds, baselines, a PyTorch LSTM (optional `ml`
+  extra), verified checkpoints, forecast storage (migration `20261224_06`) and a CLI. The task,
+  horizon and promotion rule were committed before any model was evaluated.
+- **Result.** Test MSE over 11 folds and 20 ETFs: LSTM 0.2021, ridge 0.2520, persistence 0.3031. The
+  LSTM is promoted under the rule. Seeds 1 and 2 gave 0.2010 and 0.2027.
+- **Caveat.** A log-volatility linear model scored 0.2041. The LSTM's edge over it is -0.0021 with a
+  95% interval of [-0.0062, +0.0017], so most of the gain over ridge is the log transform. The model
+  is now a permanent reference in the evaluation. The promotion rule was not changed.
+- **Integration fixes.** Removed `step_sessions`, which nothing used. The evaluated dataset's hash is
+  part of the stored configuration, so a later evaluation cannot contradict immutable records.
+- **Not verified.** The CI install of the CPU wheel has not run on GitHub Actions yet.
+
+## Stage 5 completion - 2026-12-24
+
+- **Scope.** GBM, regime-switching and block-bootstrap simulators, exact-moment diagnostics,
+  point-in-time calibration, an immutable scenario store (migration `20261224_07`) and a CLI.
+- **Validation.** On 20 ETFs with 10,000 paths, simulated volatilities were within 1.9% and
+  correlations within 0.035 of exact 21-session values. 10,000 x 50 x 252 took 1.2-3.7 s against a
+  30 s budget.
+- **Regimes.** Conditioning beat a static covariance on log-volatility error over 166 windows but had
+  no clear advantage over an EWMA. The 1,260-session lookback was chosen after seeing those results.
+- **Integration fixes.** Removed a staleness setting that calibration did not use. The fallback
+  reason is part of the run identity, so a later conditioned run cannot conflict with it.
+- **Open.** Gaussian shocks understate tail losses.

@@ -43,7 +43,11 @@ jobs:
           cache: pip
 
       - name: Install pinned dependencies
-        run: python -m pip install --constraint constraints.lock ".[dev]"
+        # PyPI's Linux torch wheel pulls in CUDA. Installing the pinned CPU build first satisfies the
+        # "ml" extra, and --no-deps keeps every other package coming from PyPI.
+        run: |
+          python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu --constraint constraints.lock torch
+          python -m pip install --constraint constraints.lock ".[dev,ml]"
 
       - name: Lint
         run: python -m ruff check .

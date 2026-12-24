@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from sqlalchemy import URL
 
 EnvironmentName = Literal["dev", "prod"]
@@ -79,6 +79,132 @@ class DataPipelineSettings(BaseModel):
     volume_window_sessions: int = Field(ge=5, le=252)
 
 
+class RegimeDetectionSettings(BaseModel):
+    """Validated settings for Stage 3 walk-forward regime materialization."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model_name: str = Field(min_length=1, max_length=64)
+    model_version: int = Field(ge=1)
+    instruments: tuple[str, ...] = Field(min_length=1)
+    emission_features: tuple[str, ...] = Field(min_length=1)
+    min_states: int = Field(ge=1, le=8)
+    max_states: int = Field(ge=1, le=8)
+    n_restarts: int = Field(ge=1, le=100)
+    seed: int = Field(ge=0)
+    max_iter: int = Field(ge=1, le=10_000)
+    tol: float = Field(gt=0, allow_inf_nan=False)
+    min_state_sessions: float = Field(ge=0, allow_inf_nan=False)
+    refit_interval_sessions: int = Field(ge=1)
+    min_training_sessions: int = Field(ge=2)
+
+    @field_validator("instruments", "emission_features")
+    @classmethod
+    def _unique_nonempty(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not value for value in values) or len(set(values)) != len(values):
+            raise ValueError("entries must be nonempty and unique")
+        return values
+
+    @field_validator("instruments")
+    @classmethod
+    def _canonical_symbols(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(value != value.upper() for value in values):
+            raise ValueError("instrument symbols must be uppercase canonical symbols")
+        return values
+
+    @model_validator(mode="after")
+    def _consistent_ranges(self) -> RegimeDetectionSettings:
+        if self.min_states > self.max_states:
+            raise ValueError("min_states must not exceed max_states")
+        if self.min_training_sessions < 2 * self.max_states:
+            raise ValueError("min_training_sessions must be at least twice max_states")
+        return self
+
+
+class RepresentationLearningSettings(BaseModel):
+    """Validated settings for Stage 4 forecasting; the target and horizon are fixed in code."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instruments: tuple[str, ...] = Field(min_length=1)
+    features: tuple[str, ...] = Field(min_length=1)
+    sequence_length: int = Field(ge=2, le=252)
+    # Blocks must be much longer than the five-session label horizon that purging removes.
+    initial_training_sessions: int = Field(ge=252)
+    validation_sessions: int = Field(ge=21)
+    test_sessions: int = Field(ge=21)
+    seed: int = Field(ge=0, le=2**32 - 1)
+    checkpoint_dir: Path
+
+    @field_validator("instruments", "features")
+    @classmethod
+    def _unique_nonempty(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not value for value in values) or len(set(values)) != len(values):
+            raise ValueError("entries must be nonempty and unique")
+        return values
+
+    @field_validator("instruments")
+    @classmethod
+    def _canonical_symbols(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(value != value.upper() for value in values):
+            raise ValueError("instrument symbols must be uppercase canonical symbols")
+        return values
+
+
+class MonteCarloSettings(BaseModel):
+    """Validated settings for Stage 5 scenario runs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instruments: tuple[str, ...] = Field(min_length=1)
+    lookback_sessions: int = Field(ge=2)
+    drift_policy: Literal["historical", "zero"]
+    regime_conditioning: bool
+    n_paths: int = Field(ge=1, le=1_000_000)
+    n_steps: int = Field(ge=1, le=2520)
+    antithetic: bool
+    seed: int = Field(ge=0, le=2**63 - 1)
+    summary_horizons: tuple[int, ...] = Field(min_length=1)
+    quantiles: tuple[float, ...] = Field(min_length=1)
+    store_paths: bool
+    output_dir: Path
+
+    @field_validator("instruments")
+    @classmethod
+    def _canonical_symbols(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not value for value in values) or len(set(values)) != len(values):
+            raise ValueError("entries must be nonempty and unique")
+        if any(value != value.upper() for value in values):
+            raise ValueError("instrument symbols must be uppercase canonical symbols")
+        return values
+
+    @field_validator("output_dir")
+    @classmethod
+    def _inside_data(cls, value: Path) -> Path:
+        # data/ is git-ignored; path files can exceed a gigabyte.
+        if value.parts[:1] != ("data",) or ".." in value.parts:
+            raise ValueError("output_dir must be a relative path under data/")
+        return value
+
+    @model_validator(mode="after")
+    def _consistent_ranges(self) -> MonteCarloSettings:
+        # With fewer observations a sample covariance is necessarily singular.
+        if self.lookback_sessions <= len(self.instruments):
+            raise ValueError("lookback_sessions must exceed the number of instruments")
+        if self.antithetic and self.n_paths % 2:
+            raise ValueError("antithetic sampling needs an even n_paths")
+        horizons, quantiles = self.summary_horizons, self.quantiles
+        if tuple(sorted(set(horizons))) != horizons or not 1 <= horizons[0]:
+            raise ValueError("summary_horizons must be positive and strictly increasing")
+        if horizons[-1] > self.n_steps:
+            raise ValueError("summary_horizons must not exceed n_steps")
+        if not all(0 < level < 1 for level in quantiles):
+            raise ValueError("quantiles must lie strictly between 0 and 1")
+        if tuple(sorted(set(quantiles))) != quantiles:
+            raise ValueError("quantiles must be strictly increasing")
+        return self
+
+
 class Settings(BaseModel):
     """Complete validated application settings."""
 
@@ -87,6 +213,9 @@ class Settings(BaseModel):
     app: AppSettings
     database: DatabaseSettings
     data_pipeline: DataPipelineSettings
+    regime_detection: RegimeDetectionSettings
+    representation_learning: RepresentationLearningSettings
+    monte_carlo: MonteCarloSettings
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

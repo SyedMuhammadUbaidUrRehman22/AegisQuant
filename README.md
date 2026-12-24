@@ -1,10 +1,11 @@
 # AegisQuant
 
 AegisQuant is a regime-aware quantitative research and portfolio-management platform. The project
-has implemented **Stages 0–2**: the reproducible foundation, a versioned and audited daily OHLCV
-pipeline for the approved 20-ETF research universe, and deterministic point-in-time feature
-engineering. Regime models, representation learning, portfolio logic, risk calculations, execution,
-backtests, agents, and dashboard functionality remain intentionally unimplemented.
+has implemented **Stages 0–5**: the reproducible foundation, a versioned and audited daily OHLCV
+pipeline for the approved 20-ETF research universe, deterministic point-in-time feature engineering,
+walk-forward Gaussian HMM regime detection, evaluated volatility forecasting, and Monte Carlo
+scenario simulation. Portfolio logic, risk calculations, execution, backtests, agents, and dashboard
+functionality remain unimplemented.
 
 The authoritative architecture and build order are in
 [`docs/AegisQuant_Master_Development_Blueprint.md`](docs/AegisQuant_Master_Development_Blueprint.md).
@@ -128,7 +129,9 @@ service but required before any database connection is attempted.
 
 Alembic migrations are under `infra/migrations/`. Stage 1 creates instrument metadata, source
 mappings, ingestion audit records, canonical OHLCV, corporate actions, and the TimescaleDB
-hypertable. Stage 2 adds the versioned `feature_values` table. No Stage 3+ model tables exist.
+hypertable. Stage 2 adds the versioned `feature_values` table. Stage 3 adds
+`regime_models` and `regime_history`. Stage 4 adds `forecast_models` and `forecasts`.
+Stage 5 adds `scenario_runs` and `scenario_summaries`.
 
 With a database running, either set `AEGISQUANT_DATABASE_URL` to a full SQLAlchemy URL or export the
 individual database variables, then run:
@@ -193,6 +196,43 @@ The active definitions are version 2. Apply migration `20260905_04` and remateri
 those identities; version 1 rows are retained. `--validate` performs a read-only coverage/replay
 audit and returns a nonzero exit code for discrepancies. See the
 [Stage 2 completion audit](docs/stage_2_completion_audit.md) for the remaining validation gates.
+
+## Stage 3 regime detection
+
+```bash
+python -m regime_detection --as-of 2026-09-04T21:00:00Z
+python -m regime_detection.evaluation --symbol SPY --as-of 2026-09-04T21:00:00Z --workers 6
+```
+
+The first command stores walk-forward models and past-only regime probabilities; the second writes a
+read-only evaluation report. The regime models beat an iid baseline but not a simple persistence
+baseline; see the [measured results](docs/stage_3_evaluation_results.md) and
+[`regime_detection/README.md`](regime_detection/README.md).
+
+## Stage 4 volatility forecasting
+
+Training needs the optional PyTorch extra. On Linux, install the CPU build first, because the PyPI
+wheel depends on CUDA:
+
+```bash
+# Linux only
+python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu --constraint constraints.lock torch
+python -m pip install --constraint constraints.lock -e ".[dev,ml]"
+python -m representation_learning --as-of 2026-09-04T21:00:00Z
+```
+
+The LSTM passed its predeclared rule, but a log-volatility linear model performs about as well; see
+the [measured results](docs/stage_4_evaluation_results.md).
+
+## Stage 5 Monte Carlo scenarios
+
+```bash
+python -m monte_carlo --as-of 2026-09-04T21:00:00Z
+```
+
+This calibrates, simulates and stores one scenario run, conditioned on Stage 3 regimes when they are
+usable. See the [measured results](docs/stage_5_evaluation_results.md) and
+[`monte_carlo/README.md`](monte_carlo/README.md).
 
 ## Quality checks
 

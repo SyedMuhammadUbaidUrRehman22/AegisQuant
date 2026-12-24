@@ -45,7 +45,8 @@ def clean_engine(migrated_engine: Engine) -> Iterator[Engine]:
         connection.execute(
             text(
                 "TRUNCATE TABLE ohlcv_bars, corporate_actions, ingestion_runs, "
-                "instrument_source_symbols, instruments RESTART IDENTITY CASCADE"
+                "instrument_source_symbols, instruments, forecast_models, scenario_runs "
+                "RESTART IDENTITY CASCADE"
             )
         )
     yield migrated_engine
