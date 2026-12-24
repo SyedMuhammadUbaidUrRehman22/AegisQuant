@@ -10,6 +10,7 @@ import pytest
 
 from representation_learning.contracts import Forecaster, WindowedDataset
 from representation_learning.models.baselines import (
+    LogLinearForecaster,
     PersistenceForecaster,
     RidgeForecaster,
     TrainingMeanForecaster,
@@ -112,3 +113,29 @@ def test_predict_before_fit_raises(factory: Callable[[], Forecaster]) -> None:
 def test_invalid_alphas_raise(alphas: tuple[float, ...]) -> None:
     with pytest.raises(ValueError, match="alphas"):
         RidgeForecaster(alphas)
+
+
+def test_log_linear_recovers_a_log_volatility_rule_and_ignores_labels_at_prediction() -> None:
+    rng = np.random.default_rng(5)
+    count, names = 400, ("adjusted_log_return_1d", "rolling_annualized_volatility_20d")
+    returns = 0.01 * np.exp(rng.normal(size=(count, 1))) * rng.standard_normal((count, 20))
+    volatility = np.exp(rng.normal(-2.0, 0.5, size=(count, 20)))
+    momentum = rng.normal(size=(count, 20))
+    windows = np.stack([returns, volatility, momentum], axis=2)
+    persistence = 0.5 * np.log(252 * np.mean(returns[:, -5:] ** 2, axis=1))
+    origins = np.datetime64("2020-01-01", "ns") + np.arange(count) * np.timedelta64(1, "D")
+    data = WindowedDataset(
+        windows=windows,
+        targets=0.3 + 0.5 * persistence + 0.4 * np.log(volatility[:, -1]),
+        persistence=persistence,
+        instrument_ids=np.ones(count, dtype=np.int64),
+        origins=origins,
+        label_ends=origins + np.timedelta64(5, "D"),
+        feature_names=(*names, "momentum_20d"),
+    )
+    model = LogLinearForecaster()
+    with pytest.raises(RuntimeError, match="fit must be called"):
+        model.predict(data)
+    model.fit(data.take(np.arange(300)), data.take(np.arange(300, 310)))
+    held_out = data.take(np.arange(310, count))
+    np.testing.assert_allclose(model.predict(held_out), held_out.targets, atol=1e-8)

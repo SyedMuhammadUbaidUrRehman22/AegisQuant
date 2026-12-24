@@ -277,9 +277,14 @@ def evaluate_forecasters(
     folds: Sequence[Fold],
     candidates: Sequence[ForecasterFactory] = (),
     *,
+    references: Sequence[ForecasterFactory] = (),
     bootstrap: BootstrapConfig | None = None,
 ) -> EvaluationReport:
-    """Fit a fresh instance of every baseline and candidate per fold and score its test period."""
+    """Fit a fresh instance of every baseline and candidate per fold and score its test period.
+
+    ``references`` are scored and every candidate is compared with them, but they neither receive a
+    promotion decision nor take part in one.
+    """
 
     settings = bootstrap or BootstrapConfig()
     if not folds:
@@ -290,7 +295,7 @@ def evaluate_forecasters(
     if np.unique(test_rows).size != test_rows.size:
         raise ValueError("test periods must not overlap; pooled metrics would double count")
 
-    factories = (*BASELINE_FACTORIES, *candidates)
+    factories = (*BASELINE_FACTORIES, *references, *candidates)
     names: list[str] = []
     per_fold: list[list[FloatArray]] = [[] for _ in factories]
     for fold in folds:
@@ -332,9 +337,12 @@ def evaluate_forecasters(
     )
     by_name = {item.name: item for item in results}
 
+    reference_names = names[len(BASELINE_NAMES) : len(BASELINE_NAMES) + len(references)]
+    candidate_names = names[len(BASELINE_NAMES) + len(references) :]
     comparisons = []
     for name in names:
-        for baseline in PROMOTION_BASELINES:
+        extra = reference_names if name in candidate_names else []
+        for baseline in (*PROMOTION_BASELINES, *extra):
             if name == baseline or (name, baseline) == PROMOTION_BASELINES:
                 continue  # Skip self-comparison and the mirror image of ridge versus persistence.
             losses = (pooled[name] - targets) ** 2 - (pooled[baseline] - targets) ** 2
@@ -368,7 +376,6 @@ def evaluate_forecasters(
         comparisons=tuple(comparisons),
         promotions=tuple(
             decide_promotion(name, by_name[name].pooled.mse, naive, linear)
-            for name in names
-            if name not in BASELINE_NAMES
+            for name in candidate_names
         ),
     )

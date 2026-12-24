@@ -1815,3 +1815,17 @@ session during this audit. They were not changed or validated here.
   two states were restart-stable on all three instruments. A real SPY run with the earlier 2-5 range
   chose five states at all 24 cutoffs, with label switches at 8 of 15 transitions in its first run.
 - **Open.** Refit diagnostics are logged but not stored, and labels are not remapped across refits.
+
+## Stage 4 completion - 2026-12-24
+
+- **Scope.** Windowed dataset, purged rolling-origin folds, baselines, a PyTorch LSTM (optional `ml`
+  extra), verified checkpoints, forecast storage (migration `20261224_06`) and a CLI. The task,
+  horizon and promotion rule were committed before any model was evaluated.
+- **Result.** Test MSE over 11 folds and 20 ETFs: LSTM 0.2021, ridge 0.2520, persistence 0.3031. The
+  LSTM is promoted under the rule. Seeds 1 and 2 gave 0.2010 and 0.2027.
+- **Caveat.** A log-volatility linear model scored 0.2041. The LSTM's edge over it is -0.0021 with a
+  95% interval of [-0.0062, +0.0017], so most of the gain over ridge is the log transform. The model
+  is now a permanent reference in the evaluation. The promotion rule was not changed.
+- **Integration fixes.** Removed `step_sessions`, which nothing used. The evaluated dataset's hash is
+  part of the stored configuration, so a later evaluation cannot contradict immutable records.
+- **Not verified.** The CI install of the CPU wheel has not run on GitHub Actions yet.

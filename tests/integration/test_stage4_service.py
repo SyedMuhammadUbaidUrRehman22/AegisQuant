@@ -26,8 +26,8 @@ def _settings(checkpoint_dir: Path) -> RepresentationLearningSettings:
     # model_construct skips the production minimum fold sizes to keep the test small.
     return RepresentationLearningSettings.model_construct(
         instruments=("SPY", "QQQ"),
-        features=("adjusted_log_return_1d", "rolling_annualized_volatility_20d"),
-        sequence_length=5,
+        features=("adjusted_log_return_1d", "rolling_annualized_volatility_20d", "momentum_20d"),
+        sequence_length=20,
         initial_training_sessions=60,
         validation_sessions=40,
         test_sessions=30,
@@ -48,6 +48,9 @@ def test_run_is_stored_replayable_and_extends_with_new_data(
     run = run_stage4(clean_engine, as_of=as_of, settings=settings, model_config=CONFIG)
 
     folds = len(run.report.folds)
+    versus = {item.baseline for item in run.report.comparisons if item.forecaster == "lstm"}
+    assert versus == {"persistence", "ridge", "log_linear"}
+    assert [item.forecaster for item in run.report.promotions] == ["lstm"]
     assert folds >= 2 and run.models_created == folds
     assert run.forecasts_written == folds * 30 * 2
     assert run.family is not None

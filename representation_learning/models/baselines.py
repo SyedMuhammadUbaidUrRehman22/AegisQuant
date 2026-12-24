@@ -11,6 +11,7 @@ from representation_learning.contracts import FloatArray, WindowedDataset
 DEFAULT_ALPHAS: tuple[float, ...] = tuple(10.0**power for power in range(-6, 3))
 # A column whose spread is at rounding level relative to its magnitude carries no information.
 _CONSTANT_TOLERANCE = 1e-12
+_VOLATILITY_FLOOR = 1e-4  # Annualized; keeps logs finite in a window without price moves.
 
 
 class PersistenceForecaster:
@@ -96,3 +97,57 @@ class RidgeForecaster:
             raise RuntimeError("fit must be called before predict")
         predictions = self._intercept + (self._design(windows) - self._center) @ self._weights
         return np.asarray(predictions, dtype=np.float64)
+
+
+class LogLinearForecaster:
+    """Least squares on log volatilities of several windows plus return-asymmetry terms.
+
+    ``RidgeForecaster`` sees raw volatility levels while the target is a log, which handicaps it.
+    This HAR-style reference removes that handicap, so it shows how much of a model's advantage
+    over ridge comes from more than the log transform. It needs the Stage 2 features named below
+    and at least 20 sessions per window. It was added after the first LSTM evaluation, so it is
+    reported beside the promotion rule and is not part of it.
+    """
+
+    name = "log_linear"
+
+    def __init__(self) -> None:
+        self._weights: FloatArray | None = None
+
+    @staticmethod
+    def _design(windows: WindowedDataset) -> FloatArray:
+        if windows.windows.shape[1] < 20:
+            raise ValueError("log_linear needs windows of at least 20 sessions")
+        column = windows.feature_names.index
+        returns = windows.windows[:, :, column("adjusted_log_return_1d")]
+        volatility = windows.windows[:, :, column("rolling_annualized_volatility_20d")]
+        momentum = windows.windows[:, -1, column("momentum_20d")]
+        latest = np.maximum(volatility[:, -1], _VOLATILITY_FLOOR)
+
+        def log_rms(sessions: int) -> FloatArray:
+            squares = np.mean(returns[:, -sessions:] ** 2, axis=1)
+            return np.asarray(0.5 * np.log(252 * squares + _VOLATILITY_FLOOR**2))
+
+        losses = np.minimum(returns, 0.0)
+        return np.column_stack(
+            (
+                np.ones(len(windows)),
+                windows.persistence,
+                log_rms(10),
+                log_rms(20),
+                np.log(latest),
+                np.log(np.maximum(volatility[:, 0], _VOLATILITY_FLOOR)),
+                *(losses[:, -sessions:].sum(axis=1) / latest for sessions in (1, 5, 20)),
+                momentum / latest,
+                np.abs(returns[:, -1]) / latest,
+            )
+        )
+
+    def fit(self, train: WindowedDataset, validation: WindowedDataset) -> None:
+        del validation
+        self._weights = np.linalg.lstsq(self._design(train), train.targets, rcond=None)[0]
+
+    def predict(self, windows: WindowedDataset) -> FloatArray:
+        if self._weights is None:
+            raise RuntimeError("fit must be called before predict")
+        return np.asarray(self._design(windows) @ self._weights, dtype=np.float64)

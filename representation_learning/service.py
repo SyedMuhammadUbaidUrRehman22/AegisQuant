@@ -38,6 +38,7 @@ from representation_learning.contracts import (
 from representation_learning.data import build_windowed_dataset
 from representation_learning.evaluation import evaluate_forecasters, rolling_origin_folds
 from representation_learning.evaluation.harness import EvaluationReport
+from representation_learning.models.baselines import LogLinearForecaster
 from representation_learning.persistence import ForecastRepository
 from representation_learning.training.checkpoint import save_checkpoint
 from representation_learning.training.config import LSTMConfig
@@ -112,7 +113,7 @@ def run_stage4(
         fitted.append(LSTMForecaster(configuration))
         return fitted[-1]
 
-    report = evaluate_forecasters(dataset, folds, (candidate,))
+    report = evaluate_forecasters(dataset, folds, (candidate,), references=(LogLinearForecaster,))
     promoted = report.promotions[0].promoted
     if not persist:
         return Stage4Run(report, promoted, None, 0, 0)
