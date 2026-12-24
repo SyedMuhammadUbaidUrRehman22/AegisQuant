@@ -12,8 +12,9 @@ from config.settings import get_settings
 from data_pipeline.schema.tables import metadata
 from feature_engineering import tables as feature_tables
 from regime_detection import tables as regime_tables
+from representation_learning import tables as forecast_tables
 
-_ = (feature_tables, regime_tables)
+_ = (feature_tables, regime_tables, forecast_tables)
 
 alembic_config = context.config
 
