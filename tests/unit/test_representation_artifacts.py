@@ -2,7 +2,6 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -12,7 +11,6 @@ from feature_engineering.registry import FeatureRegistry
 from representation_learning.artifacts import (
     FeatureIdentity,
     ForecastModelRecord,
-    checkpoint_file_hash,
     config_hash,
     dataset_hash,
     feature_identities_from_registry,
@@ -181,14 +179,6 @@ def test_utc_datetimes_rejects_values_it_cannot_represent() -> None:
         utc_datetimes(np.array(["NaT"], dtype="datetime64[ns]"))
     with pytest.raises(ValueError, match="microsecond"):
         utc_datetimes(np.array([1], dtype="datetime64[ns]"))
-
-
-def test_checkpoint_file_hash_matches_known_digest(tmp_path: Path) -> None:
-    path = tmp_path / "weights.pt"
-    path.write_bytes(b"abc")
-    assert checkpoint_file_hash(path) == (
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    )
 
 
 def test_feature_identities_resolve_from_registry_in_column_order() -> None:

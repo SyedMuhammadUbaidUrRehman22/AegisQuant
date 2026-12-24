@@ -64,12 +64,11 @@ representation_learning:
     - momentum_20d
     - rolling_correlation_spy_60d
   sequence_length: 20
-  # Six years of initial training, then yearly validation, test and step blocks. From 2008-01-02 to
+  # Six years of initial training, then yearly validation and test blocks. From 2008-01-02 to
   # late 2026 (about 4,775 sessions) this gives 11 folds with non-overlapping test years.
   initial_training_sessions: 1512
   validation_sessions: 252
   test_sessions: 252
-  step_sessions: 252
   seed: 0
   # Model weights stay outside Git and the database; data/ is git-ignored.
   checkpoint_dir: data/checkpoints/stage_4

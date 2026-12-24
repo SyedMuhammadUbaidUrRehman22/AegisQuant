@@ -133,7 +133,7 @@ def test_representation_learning_defaults_cover_the_universe_and_stage_2_feature
     blocks = (
         settings.initial_training_sessions + settings.validation_sessions + settings.test_sessions
     )
-    assert (4690 - blocks) // settings.step_sessions + 1 == 11
+    assert (4690 - blocks) // settings.test_sessions + 1 == 11
 
 
 @pytest.mark.parametrize(
@@ -144,7 +144,6 @@ def test_representation_learning_defaults_cover_the_universe_and_stage_2_feature
         ({"features": ()}, "at least 1 item"),
         ({"sequence_length": 1}, "greater than or equal to 2"),
         ({"validation_sessions": 5}, "greater than or equal to 21"),
-        ({"step_sessions": 100}, "at least test_sessions"),
         ({"seed": 2**32}, "less than or equal to"),
         ({"horizon_sessions": 10}, "Extra inputs are not permitted"),
     ],

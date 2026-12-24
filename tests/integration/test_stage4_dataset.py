@@ -28,8 +28,10 @@ def _bar_end(session: int) -> datetime:
     return START + timedelta(days=session, hours=6, minutes=30)
 
 
-def _seed(engine: Engine, symbol: str, seed: int) -> tuple[int, np.ndarray]:
-    noise = 0.01 * np.random.default_rng(seed).standard_normal(SESSIONS)
+def _seed(
+    engine: Engine, symbol: str, seed: int, sessions: int = SESSIONS
+) -> tuple[int, np.ndarray]:
+    noise = 0.01 * np.random.default_rng(seed).standard_normal(sessions)
     prices = [Decimal(f"{price:.8f}") for price in 100.0 * np.exp(np.cumsum(noise))]
     run_id = uuid4()
     with engine.begin() as connection:

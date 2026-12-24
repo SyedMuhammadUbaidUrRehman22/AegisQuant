@@ -133,7 +133,6 @@ class RepresentationLearningSettings(BaseModel):
     initial_training_sessions: int = Field(ge=252)
     validation_sessions: int = Field(ge=21)
     test_sessions: int = Field(ge=21)
-    step_sessions: int = Field(ge=21)
     seed: int = Field(ge=0, le=2**32 - 1)
     checkpoint_dir: Path
 
@@ -150,12 +149,6 @@ class RepresentationLearningSettings(BaseModel):
         if any(value != value.upper() for value in values):
             raise ValueError("instrument symbols must be uppercase canonical symbols")
         return values
-
-    @model_validator(mode="after")
-    def _disjoint_test_blocks(self) -> RepresentationLearningSettings:
-        if self.step_sessions < self.test_sessions:
-            raise ValueError("step_sessions must be at least test_sessions so test blocks differ")
-        return self
 
 
 class Settings(BaseModel):

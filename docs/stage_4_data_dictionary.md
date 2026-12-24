@@ -62,7 +62,7 @@ different family.
 | `fold_metrics` | `JSONB` | no | Array of `{fold, metrics: {name: value}}` by ascending fold; finite held-out metrics. May be empty only for an unpromoted model. |
 | `promoted` | `BOOLEAN` | no | Whether the model passed the promotion rule. |
 | `promotion_reason` | `TEXT` | no | Why it was or was not promoted; not blank. |
-| `checkpoint_hash` | `VARCHAR(64)` | yes | SHA-256 of the checkpoint file's bytes. |
+| `checkpoint_hash` | `VARCHAR(64)` | yes | Content hash returned by `save_checkpoint`; pass it to `load_checkpoint` as `expected_hash`. |
 | `checkpoint_path` | `VARCHAR(255)` | yes | POSIX path relative to `representation_learning.checkpoint_dir`. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time (`now()`); not part of the identity. |
 
@@ -137,9 +137,9 @@ Limits of this guarantee:
   held-out folds, so serving a promoted model's early forecasts in a backtest carries selection
   hindsight that the backtest must disclose.
 - As in Stages 2 and 3, it is event-time replay on the current canonical snapshot. A later price
-  revision changes `dataset_hash` and `model_key`. Rerunning the same configuration after one
-  creates a second model with the same cutoff, so reads of that family raise as ambiguous until the
-  rerun uses a new `model_version` or configuration.
+  revision changes `dataset_hash` and `model_key`. `python -m representation_learning` also stores
+  the evaluated dataset's hash in `config`, so an evaluation on longer or revised data is a new
+  family. Reads name one family, and therefore one evaluation, explicitly.
 
 ## Configuration
 
@@ -153,7 +153,6 @@ The `representation_learning` section of `config/base.yaml`:
 | `initial_training_sessions` | `1512` | Training sessions in the first fold (about six years). |
 | `validation_sessions` | `252` | Validation block for early stopping. |
 | `test_sessions` | `252` | Held-out test block. |
-| `step_sessions` | `252` | Distance between folds; at least `test_sessions`, so test blocks never overlap. |
 | `seed` | `0` | Seed for fits. |
 | `checkpoint_dir` | `data/checkpoints/stage_4` | Git-ignored directory for weights. |
 

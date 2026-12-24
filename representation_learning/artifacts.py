@@ -9,7 +9,6 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
@@ -123,13 +122,6 @@ def training_window(
     latest = max(part.label_ends.max() for part in (train, validation) if len(part))
     start, end = utc_datetimes(np.array([train.origins.min(), latest], dtype="datetime64[ns]"))
     return start, end
-
-
-def checkpoint_file_hash(path: Path) -> str:
-    """SHA-256 of a checkpoint file's bytes."""
-
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 @dataclass(frozen=True)
