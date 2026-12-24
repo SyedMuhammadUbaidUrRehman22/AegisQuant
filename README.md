@@ -1,10 +1,10 @@
 # AegisQuant
 
 AegisQuant is a regime-aware quantitative research and portfolio-management platform. The project
-has implemented **Stages 0–4**: the reproducible foundation, a versioned and audited daily OHLCV
+has implemented **Stages 0–5**: the reproducible foundation, a versioned and audited daily OHLCV
 pipeline for the approved 20-ETF research universe, deterministic point-in-time feature engineering,
-walk-forward Gaussian HMM regime detection, and evaluated volatility forecasting. Monte Carlo
-simulation, portfolio logic, risk calculations, execution, backtests, agents, and dashboard
+walk-forward Gaussian HMM regime detection, evaluated volatility forecasting, and Monte Carlo
+scenario simulation. Portfolio logic, risk calculations, execution, backtests, agents, and dashboard
 functionality remain unimplemented.
 
 The authoritative architecture and build order are in
@@ -131,6 +131,7 @@ Alembic migrations are under `infra/migrations/`. Stage 1 creates instrument met
 mappings, ingestion audit records, canonical OHLCV, corporate actions, and the TimescaleDB
 hypertable. Stage 2 adds the versioned `feature_values` table. Stage 3 adds
 `regime_models` and `regime_history`. Stage 4 adds `forecast_models` and `forecasts`.
+Stage 5 adds `scenario_runs` and `scenario_summaries`.
 
 With a database running, either set `AEGISQUANT_DATABASE_URL` to a full SQLAlchemy URL or export the
 individual database variables, then run:
@@ -222,6 +223,16 @@ python -m representation_learning --as-of 2026-09-04T21:00:00Z
 
 The LSTM passed its predeclared rule, but a log-volatility linear model performs about as well; see
 the [measured results](docs/stage_4_evaluation_results.md).
+
+## Stage 5 Monte Carlo scenarios
+
+```bash
+python -m monte_carlo --as-of 2026-09-04T21:00:00Z
+```
+
+This calibrates, simulates and stores one scenario run, conditioned on Stage 3 regimes when they are
+usable. See the [measured results](docs/stage_5_evaluation_results.md) and
+[`monte_carlo/README.md`](monte_carlo/README.md).
 
 ## Quality checks
 

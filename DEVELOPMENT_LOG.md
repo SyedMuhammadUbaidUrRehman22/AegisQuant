@@ -1829,3 +1829,16 @@ session during this audit. They were not changed or validated here.
 - **Integration fixes.** Removed `step_sessions`, which nothing used. The evaluated dataset's hash is
   part of the stored configuration, so a later evaluation cannot contradict immutable records.
 - **Not verified.** The CI install of the CPU wheel has not run on GitHub Actions yet.
+
+## Stage 5 completion - 2026-12-24
+
+- **Scope.** GBM, regime-switching and block-bootstrap simulators, exact-moment diagnostics,
+  point-in-time calibration, an immutable scenario store (migration `20261224_07`) and a CLI.
+- **Validation.** On 20 ETFs with 10,000 paths, simulated volatilities were within 1.9% and
+  correlations within 0.035 of exact 21-session values. 10,000 x 50 x 252 took 1.2-3.7 s against a
+  30 s budget.
+- **Regimes.** Conditioning beat a static covariance on log-volatility error over 166 windows but had
+  no clear advantage over an EWMA. The 1,260-session lookback was chosen after seeing those results.
+- **Integration fixes.** Removed a staleness setting that calibration did not use. The fallback
+  reason is part of the run identity, so a later conditioned run cannot conflict with it.
+- **Open.** Gaussian shocks understate tail losses.

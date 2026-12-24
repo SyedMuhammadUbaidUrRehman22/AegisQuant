@@ -180,7 +180,6 @@ def test_monte_carlo_defaults_cover_the_universe_without_drift() -> None:
         ({"instruments": ("spy",)}, "uppercase"),
         ({"lookback_sessions": 20}, "exceed the number of instruments"),
         ({"drift_policy": "optimistic"}, "'historical' or 'zero'"),
-        ({"max_regime_staleness_sessions": -1}, "greater than or equal to 0"),
         ({"n_paths": 9_999}, "even n_paths"),
         ({"seed": 2**63}, "less than or equal to"),
         ({"summary_horizons": (1, 22)}, "must not exceed n_steps"),

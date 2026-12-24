@@ -160,7 +160,6 @@ class MonteCarloSettings(BaseModel):
     lookback_sessions: int = Field(ge=2)
     drift_policy: Literal["historical", "zero"]
     regime_conditioning: bool
-    max_regime_staleness_sessions: int = Field(ge=0)
     n_paths: int = Field(ge=1, le=1_000_000)
     n_steps: int = Field(ge=1, le=2520)
     antithetic: bool

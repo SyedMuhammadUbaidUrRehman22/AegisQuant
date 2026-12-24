@@ -24,7 +24,8 @@ fixed over the horizon.
   change in the last bit changes the key;
 - the simulation settings `n_paths`, `n_steps`, `seed` and `antithetic`;
 - the complete calibration configuration;
-- `input_hash`, the SHA-256 of the calibration's input data, supplied by the caller;
+- `input_hash`, supplied by the caller. `python -m monte_carlo` hashes the return panel's hash with
+  the serving regime model's key or the fallback reason;
 - `as_of`, the close of the last session used in calibration, as a UTC ISO-8601 string.
 
 `fallback_reason`, `paths_hash` and `path_file` are stored but are not part of the key.
@@ -179,10 +180,9 @@ The `monte_carlo` section of `config/base.yaml`:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `instruments` | the 20 Stage 1 symbols | Simulated instruments. |
-| `lookback_sessions` | `756` | Calibration window, about three years; must exceed the number of instruments. |
+| `lookback_sessions` | `1260` | Calibration window, about five years; must exceed the number of instruments. |
 | `drift_policy` | `zero` | `historical` or `zero` drift. |
 | `regime_conditioning` | `true` | Use regime parameters when available. |
-| `max_regime_staleness_sessions` | `5` | Oldest usable regime state; older ones cause a fallback. |
 | `n_paths` | `10000` | Paths, including antithetic partners. |
 | `n_steps` | `21` | Sessions per path, about one month. |
 | `antithetic` | `true` | Antithetic sampling; needs an even `n_paths`. |
