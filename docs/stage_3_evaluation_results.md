@@ -23,7 +23,7 @@ Short answers:
 
 ## Inputs
 
-- Code: commit `3493038` (`feat(regime-detection): add Stage 3 evaluation report and CLI`). Later
+- Code: commit `8889cdf` (`feat(regime-detection): add Stage 3 evaluation report and CLI`). Later
   commits on the branch change only the notebook and docs.
 - Database: `aegis_research`, read through the report's read-only session
   (`default_transaction_read_only=on`). Nothing was written.
