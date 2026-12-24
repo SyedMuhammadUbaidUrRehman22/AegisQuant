@@ -121,6 +121,43 @@ class RegimeDetectionSettings(BaseModel):
         return self
 
 
+class RepresentationLearningSettings(BaseModel):
+    """Validated settings for Stage 4 forecasting; the target and horizon are fixed in code."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instruments: tuple[str, ...] = Field(min_length=1)
+    features: tuple[str, ...] = Field(min_length=1)
+    sequence_length: int = Field(ge=2, le=252)
+    # Blocks must be much longer than the five-session label horizon that purging removes.
+    initial_training_sessions: int = Field(ge=252)
+    validation_sessions: int = Field(ge=21)
+    test_sessions: int = Field(ge=21)
+    step_sessions: int = Field(ge=21)
+    seed: int = Field(ge=0, le=2**32 - 1)
+    checkpoint_dir: Path
+
+    @field_validator("instruments", "features")
+    @classmethod
+    def _unique_nonempty(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not value for value in values) or len(set(values)) != len(values):
+            raise ValueError("entries must be nonempty and unique")
+        return values
+
+    @field_validator("instruments")
+    @classmethod
+    def _canonical_symbols(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        if any(value != value.upper() for value in values):
+            raise ValueError("instrument symbols must be uppercase canonical symbols")
+        return values
+
+    @model_validator(mode="after")
+    def _disjoint_test_blocks(self) -> RepresentationLearningSettings:
+        if self.step_sessions < self.test_sessions:
+            raise ValueError("step_sessions must be at least test_sessions so test blocks differ")
+        return self
+
+
 class Settings(BaseModel):
     """Complete validated application settings."""
 
@@ -130,6 +167,7 @@ class Settings(BaseModel):
     database: DatabaseSettings
     data_pipeline: DataPipelineSettings
     regime_detection: RegimeDetectionSettings
+    representation_learning: RepresentationLearningSettings
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
