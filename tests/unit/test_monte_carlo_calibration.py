@@ -137,14 +137,15 @@ def test_rows_not_knowable_at_as_of_change_nothing() -> None:
     values = np.random.default_rng(0).standard_normal((30, 2))
     mutated = values.copy()
     mutated[20:] = 1e6
-    late = {**_rows(values)[0], "instrument_id": 3, "feature_as_of": _stamp(25)}
+    # A future bar stays excluded even if its availability stamp is wrong.
+    mislabelled = [{**row, "feature_as_of": _stamp(0)} for row in _rows(mutated[25:], first=30)]
 
     def build(data: np.ndarray, extra: list[dict[str, Any]]) -> ReturnPanel:
         return build_return_panel(
             _rows(data) + extra, [1, 2], as_of=_stamp(19), lookback_sessions=10, calendar=None
         )
 
-    clean, dirty = build(values, []), build(mutated, [late])
+    clean, dirty = build(values, []), build(mutated, mislabelled)
     assert clean.data_hash == dirty.data_hash
     np.testing.assert_array_equal(
         estimate_market_parameters(clean).parameters.covariance,
