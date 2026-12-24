@@ -86,8 +86,8 @@ class SimulationConfig:
 class ScenarioSet:
     """Simulated log returns, shape ``(n_paths, n_steps, n_assets)``.
 
-    With antithetic sampling, paths ``i`` and ``i + n_paths / 2`` are partners. ``regimes`` holds the
-    simulated state of each path and session, or None for a regime-free simulation.
+    With antithetic sampling, paths ``i`` and ``i + n_paths / 2`` are partners. ``regimes`` holds
+    the simulated state of each path and session, or None for a regime-free simulation.
     """
 
     instrument_ids: tuple[int, ...]

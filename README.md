@@ -2,9 +2,10 @@
 
 AegisQuant is a regime-aware quantitative research and portfolio-management platform. The project
 has implemented **Stages 0–4**: the reproducible foundation, a versioned and audited daily OHLCV
-pipeline for the approved 20-ETF research universe, and deterministic point-in-time feature
-engineering, and walk-forward Gaussian HMM regime detection. It also has an evaluated LSTM volatility forecaster. Monte Carlo simulation, portfolio logic, risk calculations, execution,
-backtests, agents, and dashboard functionality remain intentionally unimplemented.
+pipeline for the approved 20-ETF research universe, deterministic point-in-time feature engineering,
+walk-forward Gaussian HMM regime detection, and evaluated volatility forecasting. Monte Carlo
+simulation, portfolio logic, risk calculations, execution, backtests, agents, and dashboard
+functionality remain unimplemented.
 
 The authoritative architecture and build order are in
 [`docs/AegisQuant_Master_Development_Blueprint.md`](docs/AegisQuant_Master_Development_Blueprint.md).
