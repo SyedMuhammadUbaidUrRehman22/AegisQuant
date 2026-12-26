@@ -95,3 +95,23 @@ monte_carlo:
   # Runs are deterministic, so paths can be regenerated; summaries and hashes are always stored.
   store_paths: false
   output_dir: data/scenarios/stage_5
+
+portfolio_optimization:
+  # Instruments and lookback come from the monte_carlo section, so that Stages 5 and 6 estimate risk
+  # from the same data.
+  # equal_weight assumes the returns that would make equal weight the best portfolio at normal risk.
+  # historical and zero are for comparison. In trials at four dates from 2017 to 2026, random
+  # one-standard-error changes to the historical means typically replaced 33-54% of the portfolio,
+  # and zero returns put 98-99% in SHY when weights were not capped.
+  expected_returns: equal_weight
+  # How regimes act: covariance, risk_aversion, both or none. "both" counts the same risk twice.
+  # monte_carlo.regime_conditioning is separate and only affects scenarios.
+  regime_effect: covariance
+  # Used only by risk_aversion and both: the factor on risk_aversion in the most volatile regime.
+  stressed_risk_multiplier: 2.0
+  risk_aversion: 5.0
+  # Largest share of one instrument. Portfolios are fully invested and never short.
+  max_weight: 0.25
+  # Paid on every sale and again on every purchase; 0.0005 is 0.05%.
+  cost_per_side: 0.0005
+  holding_sessions: 21
