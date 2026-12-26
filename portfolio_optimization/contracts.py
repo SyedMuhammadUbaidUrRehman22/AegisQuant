@@ -39,7 +39,8 @@ OBJECTIVE_SCALE = 10_000.0  # The solver works in basis points per holding perio
 SOLVER_TOLERANCE = 1e-10
 MAX_CASH_WEIGHT = 1e-6
 
-# An expected return this many standard deviations from zero means mixed units, not a forecast.
+# An expected return further from zero than this many standard deviations, or than ``risk_aversion``
+# if that is higher, means mixed units. Returns implied by a portfolio grow with risk aversion.
 _MAX_RETURN_TO_VOLATILITY = 5.0
 _SUM_TOLERANCE = 1e-12
 
@@ -81,10 +82,9 @@ class PortfolioProblem:
         if np.any(variance <= 0) or smallest < -1e-10 * float(variance.max()):
             raise ValueError("covariance must be positive semidefinite with positive variances")
         volatility = np.sqrt(variance)
+        largest_return = max(_MAX_RETURN_TO_VOLATILITY, self.risk_aversion) * volatility
         # The first test catches percent in both inputs, the second percent in the returns only.
-        if np.median(volatility) >= 1 or np.any(
-            np.abs(self.expected_returns) > _MAX_RETURN_TO_VOLATILITY * volatility
-        ):
+        if np.median(volatility) >= 1 or np.any(np.abs(self.expected_returns) > largest_return):
             raise ValueError("expected_returns and covariance must both be decimals, not percent")
         if not (math.isfinite(self.risk_aversion) and self.risk_aversion > 0):
             raise ValueError("risk_aversion must be finite and positive")

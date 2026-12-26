@@ -42,6 +42,8 @@ def test_valid_problems_are_accepted() -> None:
     _problem(previous_weights=None)
     _problem(previous_weights=np.array([0.7, 0.2, 0.1]))  # Drifted above the limit.
     _problem(max_weight=1 / 3)  # Exactly one portfolio is possible.
+    # Returns that a portfolio implies grow with risk aversion, so large ones can be decimals.
+    _problem(risk_aversion=1000.0, expected_returns=1000 * COVARIANCE @ PREVIOUS)
 
 
 @pytest.mark.parametrize(
