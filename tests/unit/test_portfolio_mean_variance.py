@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import cvxpy as cp
@@ -17,7 +18,7 @@ from portfolio_optimization.contracts import (
     one_way_turnover,
 )
 from portfolio_optimization.cvxpy_models import mean_variance, optimize_mean_variance
-from portfolio_optimization.verification import MAX_OPTIMALITY_GAP, optimality_gap
+from portfolio_optimization.verification import allowed_gap, optimality_gap
 
 
 def _problem(
@@ -120,6 +121,17 @@ def test_recheck_finds_nothing_better_than_the_hand_worked_answers(case: str) ->
     assert optimality_gap(problem, np.array(expected)) == pytest.approx(0.0, abs=1e-15)
 
 
+@pytest.mark.parametrize("risk_aversion", [5.0, 1_000.0, 100_000.0])
+def test_recheck_is_equally_strict_at_any_risk_aversion(risk_aversion: float) -> None:
+    """Weights may be off by 0.00001 percentage points, but not by 0.0001."""
+
+    problem = _two_assets(risk_aversion=risk_aversion)
+    best = (0.005 / risk_aversion + 0.0015) / 0.004
+    for error, allowed in ((1e-7, True), (1e-6, False)):
+        weights = np.array([best + error, 1.0 - best - error])
+        assert (optimality_gap(problem, weights) <= allowed_gap(problem)) is allowed
+
+
 def test_solver_gets_the_whole_objective_times_the_scale(monkeypatch: pytest.MonkeyPatch) -> None:
     """At 57.5% and 42.5%, bought from 30% and 70%, the objective worked out by hand is
 
@@ -184,6 +196,29 @@ def test_returns_implied_by_a_portfolio_give_it_back() -> None:
     implied = base.risk_aversion * base.covariance @ held
     target = optimize_mean_variance(_problem(list(implied), base.covariance, max_weight=0.25))
     np.testing.assert_allclose(target.weights, held, rtol=0, atol=1e-6)
+
+
+def test_traces_left_by_the_last_solve_do_not_stop_the_next_one() -> None:
+    """A solve leaves weights near 1e-10 in assets it does not want.
+
+    With a solver tolerance of that size, two in three of these rebalances were refused.
+    """
+
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        problem = _twenty_assets(rng, previous_weights=None)
+        best = optimize_mean_variance(problem).weights
+        held = np.where(best < 1e-6, 1e-10, best * np.exp(rng.normal(0, 0.04, 20)))
+        optimize_mean_variance(replace(problem, previous_weights=held / held.sum()))
+
+
+@pytest.mark.parametrize("risk_aversion", [0.001, 100_000.0])
+def test_extreme_risk_aversion_is_solved(risk_aversion: float) -> None:
+    """The settings allow up to 1,000, times a stress multiplier of up to 100."""
+
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        optimize_mean_variance(_twenty_assets(rng, risk_aversion=risk_aversion))
 
 
 def test_identical_assets_are_handled() -> None:
@@ -263,4 +298,4 @@ def test_wrong_formula_is_caught_although_the_solver_is_satisfied(
     problem = _two_assets(previous_weights=[0.3, 0.7])
     with pytest.raises(OptimizationError, match="could be better"):
         optimize_mean_variance(problem)
-    assert optimality_gap(problem, np.array([0.6, 0.4])) > 1000 * MAX_OPTIMALITY_GAP
+    assert optimality_gap(problem, np.array([0.6, 0.4])) > 1000 * allowed_gap(problem)

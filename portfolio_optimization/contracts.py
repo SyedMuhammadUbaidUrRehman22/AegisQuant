@@ -34,9 +34,10 @@ from numpy.typing import NDArray
 FloatArray = NDArray[np.float64]
 
 OBJECTIVE_SCALE = 10_000.0  # The solver works in basis points per holding period.
-# The solver stops at a duality gap of ``SOLVER_TOLERANCE * max(1, |scaled objective|)``. In trials
-# on the evaluation's 719 dates, Clarabel 0.11.1 always reached 1e-10; 1e-12 was too strict.
-SOLVER_TOLERANCE = 1e-10
+# The solver stops at a duality gap of ``SOLVER_TOLERANCE * max(1, |scaled objective|)``. A solve
+# leaves traces near 1e-10 in assets it does not want. At a tolerance of that size, Clarabel 0.11.1
+# often gave up on the next rebalance; at 1e-9 it solved all of 49,000 trials on real prices.
+SOLVER_TOLERANCE = 1e-9
 MAX_CASH_WEIGHT = 1e-6
 
 # An expected return further from zero than this many standard deviations, or than ``risk_aversion``

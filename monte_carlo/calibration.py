@@ -38,7 +38,8 @@ from typing import Any, Literal, Protocol
 import numpy as np
 
 from data_pipeline.ingestion.calendars import SessionCalendar
-from feature_engineering.persistence import FeatureRepository
+from data_pipeline.schema.hashing import sha256_bytes
+from monte_carlo.artifacts import ConfigValue
 from monte_carlo.contracts import FloatArray, MarketParameters, RegimeParameters
 from regime_detection.alignment import align_states, emission_moments
 from regime_detection.persistence import ModelFamily, StoredRegimeModel
@@ -167,15 +168,21 @@ def build_return_panel(
     return ReturnPanel(ids, sessions, values, as_of)
 
 
+class FeatureReader(Protocol):
+    """The Stage 2 read calibration needs; ``FeatureRepository`` implements it."""
+
+    def read_as_of(self, as_of: datetime) -> Sequence[Row]: ...
+
+
 def read_return_panel(
-    repository: FeatureRepository,
+    repository: FeatureReader,
     instrument_ids: Sequence[int],
     *,
     as_of: datetime,
     lookback_sessions: int,
     calendar: SessionCalendar | None,
 ) -> ReturnPanel:
-    """``build_return_panel`` on ``FeatureRepository.read_as_of(as_of)``."""
+    """``build_return_panel`` on ``repository.read_as_of(as_of)``."""
 
     return build_return_panel(
         repository.read_as_of(as_of),
@@ -303,10 +310,16 @@ def _market(
 @dataclass(frozen=True)
 class RegimeUnavailable:
     """Why no regime parameters exist. Callers must record ``reason`` when they fall back to
-    regime-free parameters."""
+    regime-free parameters.
+
+    ``latest_probability`` is the last session with a regime probability and ``trained_through`` the
+    end of its model's training data. Both are None when the window holds no probability.
+    """
 
     reason: UnavailableReason
     detail: str
+    latest_probability: datetime | None = None
+    trained_through: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -408,6 +421,7 @@ def estimate_regime_parameters(
     first, last = panel.sessions[0], panel.sessions[-1]
     by_session: dict[datetime, dict[int, float]] = {}
     source: dict[datetime, str] = {}
+    trained: dict[datetime, datetime] = {}
     for row in probability_rows:
         stamp = row["bar_end_at"]
         if stamp > panel.as_of or stamp < first:
@@ -418,11 +432,16 @@ def estimate_regime_parameters(
         if row["state"] in states or source.setdefault(stamp, row["model_key"]) != row["model_key"]:
             raise ValueError(f"conflicting regime probabilities at {stamp.isoformat()}")
         states[row["state"]] = float(row["probability"])
+        trained[stamp] = row["trained_through"]
     if not by_session:
         return RegimeUnavailable("no_history", "no point-in-time regime probabilities in window")
     covered = sorted(by_session)
+
+    def unavailable(reason: UnavailableReason, detail: str) -> RegimeUnavailable:
+        return RegimeUnavailable(reason, detail, covered[-1], trained[covered[-1]])
+
     if covered[-1] < last:
-        return RegimeUnavailable(
+        return unavailable(
             "stale",
             f"latest regime probability is {covered[-1].isoformat()}, "
             f"latest return is {last.isoformat()}",
@@ -445,14 +464,14 @@ def estimate_regime_parameters(
         model = by_key[key]
         match = _match_labels(model, serving)
         if match is None:
-            return RegimeUnavailable(
+            return unavailable(
                 "inconsistent_labels",
                 f"model {key} has {model.model.n_states} states, "
                 f"serving model {serving.model_key} has {n_states}",
             )
         mapping, model_drift = match
         if model_drift > max_label_drift:
-            return RegimeUnavailable(
+            return unavailable(
                 "inconsistent_labels",
                 f"states of model {key} trained through {model.trained_through.isoformat()} "
                 f"drifted {model_drift:.3g} separations from the serving model",
@@ -478,7 +497,7 @@ def estimate_regime_parameters(
     expected = probabilities.sum(axis=0)
     if float(expected.min()) < min_state_sessions:
         thin = int(np.argmin(expected))
-        return RegimeUnavailable(
+        return unavailable(
             "thin_state",
             f"state {thin} has {expected[thin]:.1f} expected sessions, "
             f"needs {min_state_sessions:g}",
@@ -552,6 +571,104 @@ def calibrate_regimes(
         min_state_sessions=min_state_sessions,
         max_label_drift=max_label_drift,
     )
+
+
+@dataclass(frozen=True)
+class RegimeSource:
+    """A stored Stage 3 history and the limits within which it may be used."""
+
+    reader: RegimeReader
+    family: ModelFamily
+    symbol: str
+    min_state_sessions: float = DEFAULT_MIN_STATE_SESSIONS
+    max_label_drift: float = DEFAULT_MAX_LABEL_DRIFT
+
+
+@dataclass(frozen=True)
+class CalibratedMarket:
+    """The risk estimate at ``panel.as_of``. Scenarios and portfolios share it, so that they cannot
+    disagree about risk.
+
+    ``market`` is regime-free. ``regimes`` is None when regimes were not requested. ``config`` holds
+    the calibration settings as they are stored with a run.
+    """
+
+    panel: ReturnPanel
+    market: MarketCalibration
+    regimes: RegimeCalibration | RegimeUnavailable | None
+    config: Mapping[str, ConfigValue]
+
+    @property
+    def parameters(self) -> MarketParameters | RegimeParameters:
+        """Regime parameters if they are usable, otherwise the regime-free ones."""
+
+        if isinstance(self.regimes, RegimeCalibration):
+            return self.regimes.parameters
+        return self.market.parameters
+
+    @property
+    def fallback_reason(self) -> str | None:
+        """Why requested regimes were not used, or None."""
+
+        if isinstance(self.regimes, RegimeUnavailable):
+            return f"{self.regimes.reason}: {self.regimes.detail}"
+        return None
+
+    @property
+    def input_hash(self) -> str:
+        """Hash of the returns and of the regime model, or of the reason why none was used.
+
+        Including the reason makes a run repeated once regimes exist a new run instead of a conflict
+        with the stored one.
+        """
+
+        source = self.fallback_reason or "regime-free"
+        if isinstance(self.regimes, RegimeCalibration):
+            source = self.regimes.serving_model_key
+        return sha256_bytes(f"{self.panel.data_hash}\n{source}".encode())
+
+
+def calibrate_market(
+    features: FeatureReader,
+    instrument_ids: Sequence[int],
+    *,
+    as_of: datetime,
+    lookback_sessions: int,
+    drift: DriftPolicy,
+    calendar: SessionCalendar | None,
+    regimes: RegimeSource | None,
+) -> CalibratedMarket:
+    """Estimate risk from what was knowable at ``as_of``, with regimes if ``regimes`` is given."""
+
+    panel = read_return_panel(
+        features,
+        instrument_ids,
+        as_of=as_of,
+        lookback_sessions=lookback_sessions,
+        calendar=calendar,
+    )
+    config: dict[str, ConfigValue] = {
+        "lookback_sessions": lookback_sessions,
+        "drift_policy": drift,
+        "regime_conditioning": regimes is not None,
+    }
+    estimate: RegimeCalibration | RegimeUnavailable | None = None
+    if regimes is not None:
+        config |= {
+            "regime_instrument": regimes.symbol,
+            "regime_config_hash": regimes.family.config_hash,
+            "min_state_sessions": regimes.min_state_sessions,
+            "max_label_drift": regimes.max_label_drift,
+        }
+        estimate = calibrate_regimes(
+            regimes.reader,
+            regimes.family,
+            panel,
+            drift=drift,
+            min_state_sessions=regimes.min_state_sessions,
+            max_label_drift=regimes.max_label_drift,
+        )
+    return CalibratedMarket(panel, estimate_market_parameters(panel, drift=drift), estimate, config)
 
 
 def horizon_covariance(parameters: MarketParameters | RegimeParameters, n_steps: int) -> FloatArray:

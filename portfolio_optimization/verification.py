@@ -10,9 +10,15 @@ import numpy as np
 
 from portfolio_optimization.contracts import FloatArray, PortfolioProblem
 
-# Correct answers stay below 1e-12 on real data and below 2e-9 at the most extreme settings allowed.
-# A wrong formula, such as half the trading cost, typically gives 5e-5 or more.
-MAX_OPTIMALITY_GAP = 1e-8
+
+def allowed_gap(problem: PortfolioProblem) -> float:
+    """The largest ``optimality_gap`` that rounding can explain. It grows with risk aversion.
+
+    In 20,000 trials on real prices, over the whole range of allowed settings, correct answers
+    stayed at least 45 times below it.
+    """
+
+    return 1e-9 * max(5.0, problem.risk_aversion)
 
 
 def optimality_gap(problem: PortfolioProblem, weights: FloatArray) -> float:
