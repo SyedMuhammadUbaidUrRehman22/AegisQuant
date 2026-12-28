@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from sqlalchemy import Engine
 
-from config.settings import PortfolioOptimizationSettings
+from config.settings import PortfolioOptimizationSettings, Settings
 from data_pipeline.ingestion.calendars import SessionCalendar
 from monte_carlo.calibration import (
     DEFAULT_MAX_LABEL_DRIFT,
     DEFAULT_MIN_STATE_SESSIONS,
+    CalibratedMarket,
     ReturnPanel,
 )
 from monte_carlo.service import read_calibration
@@ -25,6 +26,65 @@ from regime_detection.service import WalkForwardConfig
 
 OPTIMIZER_NAME = "mean_variance"
 OPTIMIZER_VERSION = 1
+
+# Whether Stage 7 accepted the portfolio with this key, or None if it has not judged it yet.
+IsAccepted = Callable[[str], bool | None]
+
+
+@dataclass(frozen=True)
+class Strategy:
+    """What is configured about a strategy. Changing anything but the calendar makes another one."""
+
+    symbols: Sequence[str]
+    lookback_sessions: int
+    settings: PortfolioOptimizationSettings
+    regime_config: WalkForwardConfig
+    regime_symbol: str
+    calendar: SessionCalendar | None
+    min_state_sessions: float = DEFAULT_MIN_STATE_SESSIONS
+    max_label_drift: float = DEFAULT_MAX_LABEL_DRIFT
+
+    def calibrate(self, engine: Engine, as_of: datetime) -> CalibratedMarket:
+        """The risk estimate at the last session completed by ``as_of``."""
+
+        return read_calibration(
+            engine,
+            as_of=as_of,
+            symbols=self.symbols,
+            lookback_sessions=self.lookback_sessions,
+            drift="zero",
+            regime_conditioning=self.settings.regime_effect != "none",
+            regime_config=self.regime_config,
+            regime_symbol=self.regime_symbol,
+            calendar=self.calendar,
+            min_state_sessions=self.min_state_sessions,
+            max_label_drift=self.max_label_drift,
+        )
+
+    def family_key(self, calibrated: CalibratedMarket) -> str:
+        """The key that all stored portfolios of this strategy share."""
+
+        return family_key(
+            OPTIMIZER_NAME,
+            OPTIMIZER_VERSION,
+            calibrated.panel.instrument_ids,
+            self.settings.model_dump(),
+            calibrated.config,
+        )
+
+
+def configured_strategy(settings: Settings) -> Strategy:
+    """The strategy that the commands of Stages 6 and 7 work on."""
+
+    market, regime = settings.monte_carlo, settings.regime_detection
+    return Strategy(
+        symbols=market.instruments,
+        lookback_sessions=market.lookback_sessions,
+        settings=settings.portfolio_optimization,
+        regime_config=WalkForwardConfig(**regime.model_dump(exclude={"instruments"})),
+        regime_symbol=regime.instruments[0],
+        calendar=SessionCalendar("XNYS"),
+    )
 
 
 @dataclass(frozen=True)
@@ -39,6 +99,27 @@ class PortfolioRun:
     created: bool
 
 
+def accepted_portfolios(
+    repository: PortfolioRepository, family: str, before: datetime, is_accepted: IsAccepted
+) -> Iterator[PortfolioRecord]:
+    """What a strategy bought before ``before``: its accepted portfolios, newest first.
+
+    A vetoed portfolio was never bought. One that has not been judged raises, because it may still
+    be accepted, so nobody knows what the strategy holds.
+    """
+
+    runs = repository.runs_after(family, None).items()
+    for as_of, key in sorted(((as_of, key) for key, as_of in runs if as_of < before), reverse=True):
+        accepted = is_accepted(key)
+        if accepted is None:
+            raise ValueError(
+                f"the portfolio for {_day(as_of)} has not been judged, so the current holdings are "
+                "unknown; run `python -m risk_engine check` for that date first"
+            )
+        if accepted:
+            yield repository.load(key)
+
+
 def current_holdings(last: PortfolioRecord, panel: ReturnPanel) -> FloatArray:
     """The weights of ``last`` at the end of ``panel``, moved by prices since they were traded.
 
@@ -48,59 +129,35 @@ def current_holdings(last: PortfolioRecord, panel: ReturnPanel) -> FloatArray:
 
     if last.as_of not in panel.sessions:
         raise ValueError(
-            f"the last portfolio, of {_day(last.as_of)}, is not among the {len(panel.sessions)} "
-            f"sessions from {_day(panel.sessions[0])} to {_day(panel.sessions[-1])}, so its "
-            "current weights are unknown; run a date closer to it first"
+            f"the last accepted portfolio, of {_day(last.as_of)}, is not among the "
+            f"{len(panel.sessions)} sessions from {_day(panel.sessions[0])} to "
+            f"{_day(panel.sessions[-1])}, so its current weights are unknown; run a date closer to "
+            "it first"
         )
     traded = panel.sessions.index(last.as_of) + 1
     return drift_weights(last.target.weights, panel.values[traded + 1 :])
 
 
 def run_portfolio(
-    engine: Engine,
-    *,
-    as_of: datetime,
-    symbols: Sequence[str],
-    lookback_sessions: int,
-    settings: PortfolioOptimizationSettings,
-    regime_config: WalkForwardConfig,
-    regime_symbol: str,
-    calendar: SessionCalendar | None,
-    min_state_sessions: float = DEFAULT_MIN_STATE_SESSIONS,
-    max_label_drift: float = DEFAULT_MAX_LABEL_DRIFT,
+    engine: Engine, strategy: Strategy, *, as_of: datetime, is_accepted: IsAccepted
 ) -> PortfolioRun:
     """Optimize and store the portfolio for the last session completed by ``as_of``.
 
-    It starts from the strategy's previous portfolio, or from nothing if this is its first. Another
-    setting, instrument or regime configuration makes another strategy.
+    It starts from the last portfolio that was accepted, or from nothing if there is none.
 
-    Running a date again stores nothing new. A failed solve raises ``OptimizationError``, and a date
-    that does not come after all stored ones raises ``ValueError``. Neither stores anything.
+    Running a date again stores nothing new. A failed solve raises ``OptimizationError``. A date
+    that does not come after all stored ones raises ``ValueError``, and so does one after a
+    portfolio that has not been judged. Neither stores anything.
     """
 
-    calibrated = read_calibration(
-        engine,
-        as_of=as_of,
-        symbols=symbols,
-        lookback_sessions=lookback_sessions,
-        drift="zero",
-        regime_conditioning=settings.regime_effect != "none",
-        regime_config=regime_config,
-        regime_symbol=regime_symbol,
-        calendar=calendar,
-        min_state_sessions=min_state_sessions,
-        max_label_drift=max_label_drift,
-    )
-    panel, options = calibrated.panel, settings.model_dump()
+    calibrated = strategy.calibrate(engine, as_of)
+    panel, family = calibrated.panel, strategy.family_key(calibrated)
     cutoff = panel.sessions[-1]
     repository = PortfolioRepository(engine)
-    family = family_key(
-        OPTIMIZER_NAME, OPTIMIZER_VERSION, panel.instrument_ids, options, calibrated.config
-    )
-    last = repository.latest_run(family, cutoff - timedelta(microseconds=1))
+    last = next(accepted_portfolios(repository, family, cutoff, is_accepted), None)
     previous_as_of = None if last is None else last.as_of
     problem, regimes = build_problem(
-        calibrated, settings, None if last is None else current_holdings(last, panel)
+        calibrated, strategy.settings, None if last is None else current_holdings(last, panel)
     )
     record = PortfolioRecord(
         optimizer_name=OPTIMIZER_NAME,
@@ -108,28 +165,38 @@ def run_portfolio(
         problem=problem,
         target=optimize_mean_variance(problem),
         regimes=regimes,
-        settings=options,
+        settings=strategy.settings.model_dump(),
         calibration_config=calibrated.config,
         input_hash=calibrated.input_hash,
         as_of=cutoff,
     )
-    _require_newest(record, repository.runs_after(family, previous_as_of))
+    _require_newest(record, repository.runs_after(family, previous_as_of), is_accepted)
     return PortfolioRun(record, previous_as_of, repository.save(record))
 
 
-def _require_newest(record: PortfolioRecord, stored: dict[str, datetime]) -> None:
-    """Refuse a new run if ``stored``, the runs after the one it starts from, has any other."""
+def _require_newest(
+    record: PortfolioRecord, stored: dict[str, datetime], is_accepted: IsAccepted
+) -> None:
+    """Refuse a new run if ``stored``, the runs after the one it starts from, has any other.
 
-    if not stored or record.portfolio_key in stored:
+    Earlier runs that were vetoed do not count, because nothing was bought.
+    """
+
+    others = {
+        key: as_of
+        for key, as_of in stored.items()
+        if as_of >= record.as_of or is_accepted(key) is not False
+    }
+    if not others or record.portfolio_key in others:
         return
-    same_date = [key for key, as_of in stored.items() if as_of == record.as_of]
+    same_date = [key for key, as_of in others.items() if as_of == record.as_of]
     if same_date:
         raise ValueError(
             f"the portfolio for {_day(record.as_of)} is already stored as {same_date[0]}, made "
             "from other data; stored portfolios are never replaced"
         )
     raise ValueError(
-        f"cannot add {_day(record.as_of)}, because {_day(max(stored.values()))} is already stored; "
+        f"cannot add {_day(record.as_of)}, because {_day(max(others.values()))} is already stored; "
         "each portfolio starts from the one before it, so run dates in order and one at a time"
     )
 

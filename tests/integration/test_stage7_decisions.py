@@ -140,6 +140,7 @@ def test_decision_round_trips_and_saving_it_again_adds_nothing(
     repository, portfolio = RiskRepository(clean_engine), _portfolio(clean_engine)
     with pytest.raises(KeyError, match="has not been judged"):
         repository.load_decision(portfolio.portfolio_key)
+    assert repository.is_accepted(portfolio.portfolio_key) is None
     record = _judge(portfolio, **changes)
     assert repository.save_decision(record) is True
     assert repository.save_decision(_judge(portfolio, **changes)) is False
@@ -153,6 +154,7 @@ def test_decision_round_trips_and_saving_it_again_adds_nothing(
     assert loaded.decision == decision  # Compares every number exactly.
     assert loaded.decision.outcome == outcome
     assert loaded.settings_json == record.settings_json
+    assert repository.is_accepted(portfolio.portfolio_key) is (outcome != "vetoed")
 
 
 def test_a_veto_can_be_read_with_its_limits_values_and_reasons(clean_engine: Engine) -> None:
@@ -326,6 +328,26 @@ def test_strategies_have_separate_switches(clean_engine: Engine) -> None:
     repository.save_reset(_reset(trip, 0))
     assert repository.latest_event(STRATEGY, AS_OF) == _reset(trip, 0)
     assert repository.latest_event(other, AS_OF) == _trip(family_key=other)
+
+
+def test_a_trip_of_any_strategy_is_open_until_it_is_reset(clean_engine: Engine) -> None:
+    repository = RiskRepository(clean_engine)
+    first, second = _trip(0), _trip(5, family_key="d" * 64)
+    assert repository.open_trip(AS_OF + timedelta(days=9)) is None
+    for event in (first, second):
+        repository.save_trip(event)
+    repository.save_reset(_reset(second, 6))
+    repository.save_reset(_reset(first, 8))
+    known = {day: repository.open_trip(AS_OF + timedelta(days=day)) for day in range(-1, 10)}
+    assert known == {
+        -1: None,
+        **dict.fromkeys(range(5), first),
+        5: second,
+        6: first,
+        7: first,
+        8: None,
+        9: None,
+    }
 
 
 def test_a_reset_needs_a_stored_trip(clean_engine: Engine) -> None:

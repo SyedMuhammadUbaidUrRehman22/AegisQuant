@@ -21,7 +21,7 @@ from portfolio_optimization.evaluation.measures import sharpe_ratio
 from portfolio_optimization.evaluation.report import evaluate, load_history
 from portfolio_optimization.evaluation.simulation import simulate
 from portfolio_optimization.evaluation.strategies import OPTIMIZED
-from portfolio_optimization.service import run_portfolio
+from portfolio_optimization.service import Strategy, run_portfolio
 from portfolio_optimization.tables import portfolio_runs
 from tests.integration.test_stage3_materialization import SESSIONS
 from tests.integration.test_stage5_calibration import TWO_STATES, _bar_end, _materialize, _seed
@@ -50,17 +50,18 @@ def test_evaluation_buys_what_the_command_stores(clean_engine: Engine) -> None:
     # The short fixture has thin states and few refits; the limits have their own unit tests.
     limits = {"min_state_sessions": 5.0, "max_label_drift": 10.0}
     decisions = (160, 181, 202)
+    strategy = Strategy(
+        symbols=SYMBOLS,
+        lookback_sessions=150,
+        settings=OPTIMIZED["regime"],
+        regime_config=TWO_STATES,
+        regime_symbol="SPY",
+        calendar=None,
+        **limits,
+    )
     stored = [
         run_portfolio(
-            clean_engine,
-            as_of=_bar_end(session),
-            symbols=SYMBOLS,
-            lookback_sessions=150,
-            settings=OPTIMIZED["regime"],
-            regime_config=TWO_STATES,
-            regime_symbol="SPY",
-            calendar=None,
-            **limits,
+            clean_engine, strategy, as_of=_bar_end(session), is_accepted=lambda _: True
         ).record
         for session in decisions
     ]

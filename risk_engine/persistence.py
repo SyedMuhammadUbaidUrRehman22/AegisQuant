@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Connection, Engine, Row, and_, insert, select
+from sqlalchemy import Connection, Engine, Row, and_, insert, select, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from risk_engine.artifacts import (
@@ -105,13 +105,13 @@ def _event(row: Row[Any]) -> TripRecord | ResetRecord:
 
 
 def _latest_event(
-    connection: Connection, family_key: str, as_of: datetime | None
+    connection: Connection, family_key: str | None, as_of: datetime | None
 ) -> TripRecord | ResetRecord | None:
-    """See ``RiskRepository.latest_event``; all events count if ``as_of`` is None."""
+    """See ``RiskRepository.latest_event``. None stands for all strategies or for all dates."""
 
     trips, resets = kill_switch_trips, kill_switch_resets
     reset_of_trip = resets.c.trip_key == trips.c.trip_key
-    chosen = trips.c.family_key == family_key
+    chosen = true() if family_key is None else trips.c.family_key == family_key
     if as_of is not None:
         reset_of_trip = and_(reset_of_trip, resets.c.session <= as_of)
         chosen = and_(chosen, trips.c.session <= as_of)
@@ -195,6 +195,14 @@ class RiskRepository:
         with self._engine.connect() as connection:
             return _load_decision(connection, portfolio_key)
 
+    def is_accepted(self, portfolio_key: str) -> bool | None:
+        """Whether a portfolio was accepted, or None if it has not been judged."""
+
+        try:
+            return self.load_decision(portfolio_key).decision.accepted
+        except KeyError:
+            return None
+
     def save_trip(self, record: TripRecord) -> bool:
         """Insert a trip and return whether it was new. Saving the same trip again adds nothing.
 
@@ -269,10 +277,26 @@ class RiskRepository:
         reset, it is returned even if a later one was.
         """
 
-        if as_of.utcoffset() is None:
-            raise ValueError("as_of must be timezone-aware")
+        _require_aware(as_of)
         with self._engine.connect() as connection:
             return _latest_event(connection, family_key, as_of)
+
+    def open_trip(self, as_of: datetime) -> TripRecord | None:
+        """The latest trip of any strategy that was not reset by the close ``as_of``, or None.
+
+        It blocks every strategy. Otherwise changing one setting would be a way around it, because
+        that makes another strategy, whose own switch has not tripped.
+        """
+
+        _require_aware(as_of)
+        with self._engine.connect() as connection:
+            event = _latest_event(connection, None, as_of)
+        return event if isinstance(event, TripRecord) else None
+
+
+def _require_aware(as_of: datetime) -> None:
+    if as_of.utcoffset() is None:
+        raise ValueError("as_of must be timezone-aware")
 
 
 def _day(stamp: datetime) -> str:

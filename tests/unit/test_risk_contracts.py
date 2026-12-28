@@ -69,6 +69,7 @@ def test_a_var_above_the_limit_needs_lower_var_and_cvar(
     decision = _decision(breach, proposed=_measure(0.03, 0.06), held=held)
     assert decision.breaches == (breach,)
     assert decision.outcome == outcome
+    assert decision.accepted is (outcome != "vetoed")
 
 
 @pytest.mark.parametrize("rule", sorted(RULES - {"value_at_risk"}))

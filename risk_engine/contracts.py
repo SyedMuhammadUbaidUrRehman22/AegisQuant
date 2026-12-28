@@ -25,9 +25,9 @@ Veto. The current holdings stay, and the next portfolio starts from them. A deci
 nothing that happens later accepts a vetoed portfolio.
 
 Kill switch. It trips at the first close at which the drawdown of the holdings is above its limit.
-From then on every portfolio is vetoed, even a safer one, until a person resets it. Nothing is sold.
-Drawdown is counted daily and after costs, from the highest value since the first purchase or the
-last reset.
+From then on every portfolio is vetoed until a person resets it, even a safer one or one of another
+strategy. Nothing is sold. Drawdown is counted daily and after costs, from the highest value since
+the first purchase or the last reset.
 
 Timing. A portfolio decided at the close of session ``d`` is judged with data up to that close and
 traded at the close of ``d + 1``, as in Stage 6. A switch that trips at the close of ``d + 1``
@@ -157,6 +157,10 @@ class RiskDecision:
         if broken == {"value_at_risk"} and self.reduces_risk:
             return "accepted_reducing_risk"
         return "vetoed"
+
+    @property
+    def accepted(self) -> bool:
+        return self.outcome != "vetoed"
 
 
 def is_above(measured: float, limit: float) -> bool:

@@ -11,9 +11,8 @@ from datetime import UTC, datetime
 from sqlalchemy import create_engine
 
 from config import load_settings
-from data_pipeline.ingestion.calendars import SessionCalendar
-from portfolio_optimization.service import run_portfolio
-from regime_detection.service import WalkForwardConfig
+from portfolio_optimization.service import configured_strategy, run_portfolio
+from risk_engine.persistence import RiskRepository
 
 logger = logging.getLogger(__name__)
 
@@ -41,18 +40,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     settings = load_settings()
     logging.basicConfig(level=settings.app.log_level)
-    symbols, regime = settings.monte_carlo.instruments, settings.regime_detection
+    strategy = configured_strategy(settings)
     engine = create_engine(settings.database.sqlalchemy_url(), pool_pre_ping=True)
     try:
         run = run_portfolio(
             engine,
+            strategy,
             as_of=arguments.as_of,
-            symbols=symbols,
-            lookback_sessions=settings.monte_carlo.lookback_sessions,
-            settings=settings.portfolio_optimization,
-            regime_config=WalkForwardConfig(**regime.model_dump(exclude={"instruments"})),
-            regime_symbol=regime.instruments[0],
-            calendar=SessionCalendar("XNYS"),
+            is_accepted=RiskRepository(engine).is_accepted,
         )
     finally:
         engine.dispose()
@@ -77,7 +72,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "turnover": None if target.turnover is None else round(target.turnover, 6),
                 "weights": {
                     symbol: round(float(weight), 6)
-                    for symbol, weight in zip(symbols, target.weights, strict=True)
+                    for symbol, weight in zip(strategy.symbols, target.weights, strict=True)
                 },
             },
             sort_keys=True,

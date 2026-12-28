@@ -640,7 +640,13 @@ class CalibratedMarket:
         source = self.fallback_reason or "regime-free"
         if isinstance(self.regimes, RegimeCalibration):
             source = self.regimes.serving_model_key
-        return sha256_bytes(f"{self.panel.data_hash}\n{source}".encode())
+        return hash_inputs(self.panel.data_hash, source)
+
+
+def hash_inputs(data_hash: str, source: str) -> str:
+    """The ``input_hash`` of returns with ``data_hash``; that property explains ``source``."""
+
+    return sha256_bytes(f"{data_hash}\n{source}".encode())
 
 
 def calibrate_market(

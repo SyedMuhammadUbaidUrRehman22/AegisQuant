@@ -244,13 +244,25 @@ python -m portfolio_optimization.evaluation
 ```
 
 The first command turns the risk estimate into target weights for the 20 ETFs, checks them and
-stores them. Run dates in order, because each portfolio starts from the one before it. The second
-command runs the predeclared evaluation in about a minute and stores nothing in the database.
+stores them. Run dates in order and judge each portfolio with Stage 7 before the next date, because
+each one starts from the last one that was accepted. The second command runs the predeclared
+evaluation in about a minute and stores nothing in the database.
 
 Every one of 3,465 test solves was optimal. Using regimes made no clear difference compared with a
 simple moving average of recent risk; see the
 [measured results](docs/stage_6_evaluation_results.md) and
 [`portfolio_optimization/README.md`](portfolio_optimization/README.md).
+
+## Stage 7 risk engine
+
+```bash
+python -m risk_engine check --as-of 2026-09-04T21:00:00Z
+```
+
+This judges the portfolio that Stage 6 stored for that date by its own limits, and stores and logs
+the decision. A vetoed portfolio is never bought. After a loss of more than 15% from the peak, a
+kill switch blocks every new portfolio until a person resets it. Stage 7 is still being built; see
+[`risk_engine/README.md`](risk_engine/README.md).
 
 ## Quality checks
 

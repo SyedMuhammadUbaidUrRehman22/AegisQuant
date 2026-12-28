@@ -34,7 +34,7 @@ recomputes the key and the outcome, so an edited row raises.
 | `portfolio_key` | `VARCHAR(64)` | no | The judged portfolio. As the primary key, it allows one decision only. |
 | `decision_key` | `VARCHAR(64)` | no | Identity described above. |
 | `engine_version` | `INTEGER` | no | Positive; raise it when a change to the code changes a decision or a trip. |
-| `settings` | `JSON` | no | Everything configured that the decision depends on, above all the limits. `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
+| `settings` | `JSON` | no | Everything configured that the decision depends on: the `risk_engine` section, the `refit_interval_sessions` of the regime model and the `simulation` behind the Monte Carlo figures. `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
 | `outcome` | `VARCHAR(32)` | no | `accepted`, `accepted_reducing_risk` (the VaR is above its limit, but VaR and CVaR are both below those of the current holdings) or `vetoed`. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time (`now()`). |
 
@@ -110,7 +110,7 @@ ORDER BY position;
 | `session` | `TIMESTAMPTZ` | no | The first close at which the drawdown was above its limit. |
 | `drawdown` | `DOUBLE PRECISION` | no | Fall from the peak at that close, after costs. |
 | `max_drawdown` | `DOUBLE PRECISION` | no | The limit that was broken. |
-| `data_hash` | `VARCHAR(64)` | no | SHA-256 of the returns that the drawdown was computed from. |
+| `data_hash` | `VARCHAR(64)` | no | SHA-256 of the returns that the drawdown was computed from: those from the cutoff of the first accepted portfolio to the trip. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time, which can be later than `session` if nothing ran in between. |
 
 | Name | Definition |
@@ -141,6 +141,19 @@ ORDER BY position;
 
 ## Writes
 
+`python -m risk_engine check` is what writes decisions and trips:
+
+- **What is held** follows from the strategy's accepted portfolios. Each counts as traded in full at
+  the close after its `as_of`, and then moves with prices. A trade costs `cost_per_side` for each
+  sale and purchase, but the first purchase is free, as in Stage 6's evaluation.
+- **Drawdown** is computed again for every session since the first purchase or the last reset, so a
+  trip is found even if nothing ran on that day. It is stored before the portfolio is judged.
+- **The data** must be those behind the portfolio's `input_hash`. Otherwise the command stops with
+  an error and stores no decision. Regimes that arrived later are no change for a portfolio that had
+  to do without them.
+
+The rules of the repository:
+
 - `save_decision` writes a decision with its measures and checks in one transaction: either
   everything persists or nothing does. A decision is final. Saving the same one again adds nothing,
   and another one on the same portfolio raises.
@@ -153,10 +166,13 @@ ORDER BY position;
 
 - `load_decision(portfolio_key)` returns the decision, or raises `KeyError` if the portfolio has not
   been judged.
+- `is_accepted(portfolio_key)` returns `True`, `False` for a veto, or `None` if the portfolio has
+  not been judged. Stage 6 uses it to find what the strategy holds.
 - `latest_event(family_key, as_of)` returns what last happened to a strategy's switch, as known at
-  the close `as_of`. A trip means that every new portfolio is blocked. A reset means that drawdown is
-  counted from its `session`. `None` means that the switch has never tripped. Later events are never
-  returned.
+  the close `as_of`. A reset means that drawdown is counted from its `session`. `None` means that
+  the switch has never tripped. Later events are never returned.
+- `open_trip(as_of)` returns the latest trip of any strategy that was not reset by `as_of`, or
+  `None`. While there is one, every portfolio of every strategy is vetoed.
 
 ## Known limits
 
@@ -164,8 +180,11 @@ ORDER BY position;
   This catches mistakes. It does not stop someone who also recomputes the key.
 - **Deleted rows.** Without its decision a portfolio counts as not judged, and without its reset a
   switch stays tripped, so both block. A deleted trip that was not reset is not noticed on reading.
-- **One switch per strategy.** Changing a setting of Stage 6 makes another strategy, and its switch
-  has not tripped. A tripped switch therefore does not block the new strategy.
+- **Drawdown is counted per strategy.** Changing a setting of Stage 6 makes another strategy, which
+  holds nothing and starts without a drawdown. Only a trip that was already found blocks it too.
+- **Changed data can block a strategy for good.** If a return changes between storing a portfolio
+  and judging it, that portfolio can never be judged, and Stage 6 waits for the decision. Yahoo
+  restates past prices at every dividend, so run both commands before the next ingestion.
 
 ## Configuration
 
