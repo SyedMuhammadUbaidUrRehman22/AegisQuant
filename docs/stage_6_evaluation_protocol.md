@@ -4,6 +4,11 @@ Fixed on 2026-12-26, before any portfolio return was computed. The dates and num
 [`evaluation/protocol.py`](../portfolio_optimization/evaluation/protocol.py). Anything added once
 results are known will be labelled as added afterwards.
 
+**Changed on 2026-12-28, still before any portfolio return was computed:** `regime` and `ewma` no
+longer assume less risk than normal, see "at least normal" under Strategies. Before, they typically
+took 1.4 to 1.5 times the risk of equal weight in calm markets, judged by weights and estimated risk
+alone. Dates and numbers are unchanged.
+
 ## Question
 
 Does using Stage 3's regimes in the risk estimate give a better portfolio than an exponentially
@@ -34,8 +39,8 @@ same cost. The first five are solved by the optimizer with risk aversion 5.
 
 | Strategy | Expected returns | Risk estimate | Role |
 | --- | --- | --- | --- |
-| `regime` | implied by equal weight | Stage 5 regime covariance | default settings |
-| `ewma` | implied by equal weight | EWMA covariance | main comparison |
+| `regime` | implied by equal weight | regime covariance, at least normal | default settings |
+| `ewma` | implied by equal weight | EWMA covariance, at least normal | main comparison |
 | `regime_risk_aversion` | implied by equal weight | regime-free covariance | described only |
 | `minimum_variance` | zero | regime-free covariance | described only |
 | `historical_returns` | historical means | regime-free covariance | described only |
@@ -44,6 +49,11 @@ same cost. The first five are solved by the optimizer with risk aversion 5.
 
 - **Implied by equal weight:** the returns that make 5% in each ETF the best portfolio under the
   regime-free covariance and risk aversion 5.
+- **Regime covariance:** Stage 5's, over the coming 21 sessions.
+- **At least normal:** where equal weight is less volatile under the strategy's own covariance than
+  under the regime-free one, the regime-free one is used. The strategies can then cut risk in
+  stressed markets, but calm markets do not make them add any. Both follow the same rule, so their
+  difference still shows what regimes add. The results say how many dates used the regime-free one.
 - **EWMA:** Stage 5's estimator for one regime, with weight `0.97^age` on each session in place of a
   regime probability. RiskMetrics uses 0.97 for one-month forecasts from daily returns (section 5.3
   of its [1996 document][riskmetrics]).
@@ -103,7 +113,10 @@ extra solves do not change the holdings.
 
 - These years are not untouched. Stage 5 compared regimes with EWMA on them and chose the
   1,260-session lookback afterwards.
-- The default settings were chosen after looking at weights and turnover, but never at returns.
+- The default settings were chosen after looking at weights, turnover and estimated risk, but never
+  at returns.
+- On 102 of the 166 dates, `regime` and `ewma` both use the regime-free covariance. Their difference
+  rests mainly on the other 64.
 - The ETF list is fixed and holds only funds that still exist. Prices are one adjusted snapshot.
 - The cost is constant, so it is probably too low in a crisis, and market impact is ignored.
 

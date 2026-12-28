@@ -21,7 +21,7 @@ from monte_carlo.contracts import MarketParameters, RegimeParameters, Simulation
 from monte_carlo.simulators import simulate_gbm, simulate_regime_switching
 from portfolio_optimization.contracts import FloatArray, PortfolioProblem, RegimeStatus
 from portfolio_optimization.cvxpy_models import optimize_mean_variance
-from portfolio_optimization.estimates import build_problem
+from portfolio_optimization.estimates import at_least_normal, build_problem
 from regime_detection.persistence import StoredRegimeModel
 from tests.unit.test_monte_carlo_calibration import (
     CALM_FIRST,
@@ -132,8 +132,8 @@ def test_historical_returns_are_simple_returns_over_the_holding_period() -> None
     assert np.abs(problem.expected_returns).max() > 0.01
 
 
-def test_weights_leave_equal_weight_only_when_risk_is_unusual() -> None:
-    """Less risk than equal weight in stress, more in calm, and equal weight without regimes."""
+def test_weights_leave_equal_weight_only_when_regimes_show_more_risk() -> None:
+    """Stress cuts risk. Calm, normal, unusable or unwanted regimes all give equal weight."""
 
     def solve(calibrated: CalibratedMarket, effect: str) -> tuple[FloatArray, PortfolioProblem]:
         problem, _ = build_problem(calibrated, _settings(regime_effect=effect), None)
@@ -147,17 +147,25 @@ def test_weights_leave_equal_weight_only_when_risk_is_unusual() -> None:
     usual = replace(stressed, regimes=replace(stressed.regimes, parameters=parameters))
     for calibrated, effect in (
         (stressed, "none"),
-        (calm, "none"),
-        (unusable, "covariance"),
+        (calm, "covariance"),
         (usual, "covariance"),
+        (unusable, "covariance"),
     ):
         weights, _ = solve(calibrated, effect)
         np.testing.assert_allclose(weights, EQUAL, rtol=0, atol=1e-6)
 
     weights, problem = solve(stressed, "covariance")
     assert _volatility(weights, problem) < 0.85 * _volatility(EQUAL, problem)
-    weights, problem = solve(calm, "covariance")
-    assert _volatility(weights, problem) > 1.2 * _volatility(EQUAL, problem)
+
+
+def test_risk_is_compared_through_equal_weight() -> None:
+    """Correlation counts too: lower variances can mean more risk, and higher ones less."""
+
+    normal = np.diag([0.004, 0.004])
+    riskier = np.array([[0.003, 0.002], [0.002, 0.003]])
+    calmer = np.array([[0.005, -0.004], [-0.004, 0.005]])
+    assert at_least_normal(riskier, normal) is riskier
+    assert at_least_normal(calmer, normal) is normal
 
 
 @pytest.mark.parametrize("reversed_labels", [False, True])

@@ -105,6 +105,8 @@ portfolio_optimization:
   # and zero returns put 98-99% in SHY when weights were not capped.
   expected_returns: equal_weight
   # How regimes act: covariance, risk_aversion, both or none. "both" counts the same risk twice.
+  # Regimes can only raise risk. When they show less than normal, normal risk is used. Otherwise the
+  # portfolio would take more risk than equal weight in calm markets.
   # monte_carlo.regime_conditioning is separate and only affects scenarios.
   regime_effect: covariance
   # Used only by risk_aversion and both: the factor on risk_aversion in the most volatile regime.

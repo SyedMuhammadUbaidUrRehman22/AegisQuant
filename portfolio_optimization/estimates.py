@@ -6,9 +6,12 @@ that of the summed log returns. It is exact for a single regime and a close appr
 several.
 
 Expected returns. ``equal_weight`` uses the returns under which equal weight is the best portfolio
-at normal risk: the regime-free covariance and the normal risk aversion. The portfolio then moves
-away from equal weight only when current risk differs from normal risk. Regimes never change the
+at normal risk: the regime-free covariance and the normal risk aversion. Regimes never change the
 expected returns.
+
+Regimes. They can only raise risk, see ``at_least_normal``. By default the portfolio therefore moves
+away from equal weight when regimes show more risk than normal. When they no longer do, it moves
+back as far as that is worth the trading cost.
 """
 
 from __future__ import annotations
@@ -49,7 +52,8 @@ def build_problem(
     covariance, risk_aversion = normal, settings.risk_aversion
     if isinstance(regimes, RegimeCalibration):
         if effect in ("covariance", "both"):
-            covariance = _simple_covariance(regimes.parameters, settings.holding_sessions)
+            current = _simple_covariance(regimes.parameters, settings.holding_sessions)
+            covariance = at_least_normal(current, normal)
         if effect in ("risk_aversion", "both"):
             stressed = _stressed_probability(regimes.parameters)
             risk_aversion *= 1.0 + (settings.stressed_risk_multiplier - 1.0) * stressed
@@ -63,6 +67,17 @@ def build_problem(
         previous_weights=previous_weights,
     )
     return problem, RegimeStatus() if regimes is None else _regime_status(calibrated, regimes)
+
+
+def at_least_normal(current: FloatArray, normal: FloatArray) -> FloatArray:
+    """The covariance ``current``, or ``normal`` if equal weight is less volatile under ``current``.
+
+    Expected returns stay the same when risk falls. A calm estimate would therefore make riskier
+    assets look like a bargain, and the portfolio would take more risk than equal weight.
+    """
+
+    # The sum of all entries is proportional to the variance of equal weight.
+    return current if current.sum() > normal.sum() else normal
 
 
 def _simple_covariance(

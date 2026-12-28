@@ -8,8 +8,9 @@ nothing stores the weights or runs it from a command yet.
   rejects impossible problems.
 - **`estimates.py`** builds a problem from Stage 5's `calibrate_market`, the risk estimate that
   scenarios use too. By default, expected returns are those that make equal weight best at normal
-  risk, so weights move away from equal weight only when regimes show unusual risk. If regimes are
-  unusable, normal risk is used, and the reason and the regimes' age are reported.
+  risk, and regimes can only raise risk. So weights move away from equal weight when regimes show
+  more risk than normal, but calm markets do not add risk. If regimes are unusable, normal risk is
+  used, and the reason and the regimes' age are reported.
 - **`cvxpy_models/mean_variance.py`** solves a problem. Any solver status other than `optimal` is an
   error, never a portfolio.
 - **`verification.py`** then checks with NumPy alone that no allowed portfolio is better, so a wrong
