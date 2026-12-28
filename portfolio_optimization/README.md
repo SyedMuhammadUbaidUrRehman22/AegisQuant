@@ -1,8 +1,24 @@
 # Portfolio Optimization
 
 Stage 6 turns Stage 5's risk estimates into target weights for the 20 ETFs, using CVXPY and
-Clarabel. It is being built in steps. So far it can build, solve and store the problem for one date,
-but no command runs it yet.
+Clarabel.
+
+```bash
+python -m portfolio_optimization --as-of 2026-09-04T21:00:00Z
+```
+
+This solves, checks and stores the portfolio for the last session completed by `--as-of`, and prints
+its weights. Run Stage 2 for that date first, and Stage 3 too: without usable regimes the portfolio
+is still stored, at normal risk, and a warning says why.
+
+- **Holdings:** each portfolio starts from the strategy's previous one, moved by prices. Until
+  Stage 8 executes orders, a portfolio counts as traded in full at the close of the next session.
+- **Order:** run dates in order and one at a time. Running a date again adds nothing. An earlier
+  date, or a stored date whose data has changed since, stops with an error and stores nothing.
+- **New strategies:** changing a setting, the ETF list or the regime configuration starts a new
+  strategy, which holds nothing yet.
+
+The evaluation is still to come. The parts:
 
 - **`contracts.py`** fixes units, the objective, trading cost, solver scaling and leftover cash, and
   rejects impossible problems.
@@ -18,6 +34,7 @@ but no command runs it yet.
 - **`artifacts.py`, `persistence.py`** (migration `20261228_08`) store each portfolio once, with the
   problem it solves and the regimes' status. Saving the same run again adds nothing. Weights that
   are not the best allowed, such as those of a failed solve, are refused on saving and on loading.
+- **`service.py`, `cli.py`** join these for one date.
 - **`evaluation/protocol.py`** locks the evaluation dates and numbers, explained in
   [`docs/stage_6_evaluation_protocol.md`](../docs/stage_6_evaluation_protocol.md).
 

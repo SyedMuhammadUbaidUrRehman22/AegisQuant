@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -34,6 +34,43 @@ def _plain(config: Mapping[str, ConfigValue]) -> dict[str, Any]:
     """A configuration as plain JSON types, exactly as hashed."""
 
     return cast(dict[str, Any], json.loads(_canonical(dict(config))))
+
+
+def _family_payload(
+    optimizer_name: str,
+    optimizer_version: int,
+    instrument_ids: Sequence[int],
+    settings: Mapping[str, ConfigValue],
+    calibration_config: Mapping[str, ConfigValue],
+) -> dict[str, Any]:
+    return {
+        "optimizer_name": optimizer_name,
+        "optimizer_version": int(optimizer_version),
+        "instrument_ids": [int(item) for item in instrument_ids],
+        "settings": _plain(settings),
+        "calibration_config": _plain(calibration_config),
+    }
+
+
+def family_key(
+    optimizer_name: str,
+    optimizer_version: int,
+    instrument_ids: Sequence[int],
+    settings: Mapping[str, ConfigValue],
+    calibration_config: Mapping[str, ConfigValue],
+) -> str:
+    """Hash shared by runs of one strategy, which differ only in date, data and holdings.
+
+    It can be computed before a run is solved, to find the portfolio that the strategy holds now.
+    """
+
+    return sha256_bytes(
+        _canonical(
+            _family_payload(
+                optimizer_name, optimizer_version, instrument_ids, settings, calibration_config
+            )
+        )
+    )
 
 
 def problem_json(problem: PortfolioProblem) -> dict[str, Any]:
@@ -113,20 +150,20 @@ class PortfolioRecord:
     def calibration_json(self) -> dict[str, Any]:
         return _plain(self.calibration_config)
 
-    def _family_payload(self) -> dict[str, Any]:
-        return {
-            "optimizer_name": self.optimizer_name,
-            "optimizer_version": int(self.optimizer_version),
-            "instrument_ids": [int(item) for item in self.problem.instrument_ids],
-            "settings": self.settings_json,
-            "calibration_config": self.calibration_json,
-        }
+    def _family(self) -> dict[str, Any]:
+        return _family_payload(
+            self.optimizer_name,
+            self.optimizer_version,
+            self.problem.instrument_ids,
+            self.settings,
+            self.calibration_config,
+        )
 
     @property
     def family_key(self) -> str:
-        """Hash shared by runs of one strategy, which differ only in date, data and holdings."""
+        """The strategy's key, see the function ``family_key``."""
 
-        return sha256_bytes(_canonical(self._family_payload()))
+        return sha256_bytes(_canonical(self._family()))
 
     @property
     def portfolio_key(self) -> str:
@@ -139,7 +176,7 @@ class PortfolioRecord:
         return sha256_bytes(
             _canonical(
                 {
-                    **self._family_payload(),
+                    **self._family(),
                     "problem": problem_json(self.problem),
                     "regimes": asdict(self.regimes),
                     "input_hash": self.input_hash,
