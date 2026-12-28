@@ -173,6 +173,16 @@ class RegimeStatus:
         return self.fallback_reason is None and self.signal_age_sessions is not None
 
 
+def drift_weights(weights: FloatArray, log_returns: FloatArray) -> FloatArray:
+    """Shares after prices moved and nothing was traded, for ``(sessions, instruments)`` returns.
+
+    The result sums to one. Leftover cash is rounding, so it is spread over the holdings.
+    """
+
+    value = weights * np.exp(log_returns.sum(axis=0))
+    return np.asarray(value / value.sum(), dtype=np.float64)
+
+
 def one_way_turnover(weights: FloatArray, previous: FloatArray) -> float:
     """Share of the portfolio that is replaced: half the sum of absolute weight changes."""
 

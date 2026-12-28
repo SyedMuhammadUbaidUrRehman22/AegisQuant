@@ -11,7 +11,8 @@ python -m monte_carlo --as-of 2026-09-04T21:00:00Z [--no-regimes]
   (Ledoit-Wolf). It assumes zero expected simple return unless `drift_policy: historical`. Regime
   moments are weighted by Stage 3's filtered probabilities. If regimes are missing, stale, thin or
   inconsistently labelled, it returns a reason instead of parameters. Stage 6 takes its risk
-  estimate from the same function, `calibrate_market`.
+  estimate from the same function, `calibrate_market`. The moving-average estimate (EWMA) is only
+  for comparison in Stage 6's evaluation.
 - **`simulators/`** holds correlated GBM, Markov regime switching and a joint block bootstrap.
   Results depend only on the inputs and seed. The bootstrap needs `antithetic=False`.
 - **`diagnostics.py`** compares simulated horizon moments with exact values and measures antithetic

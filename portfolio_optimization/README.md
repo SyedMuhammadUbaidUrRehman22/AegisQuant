@@ -1,8 +1,33 @@
 # Portfolio Optimization
 
 Stage 6 turns Stage 5's risk estimates into target weights for the 20 ETFs, using CVXPY and
-Clarabel. It is being built in steps. So far it can build, solve and store the problem for one date,
-but no command runs it yet.
+Clarabel.
+
+```bash
+python -m portfolio_optimization --as-of 2026-09-04T21:00:00Z
+```
+
+This solves, checks and stores the portfolio for the last session completed by `--as-of`, and prints
+its weights. Run Stage 2 for that date first, and Stage 3 too: without usable regimes the portfolio
+is still stored, at normal risk, and a warning says why.
+
+- **Holdings:** each portfolio starts from the strategy's previous one, moved by prices. Until
+  Stage 8 executes orders, a portfolio counts as traded in full at the close of the next session.
+- **Order:** run dates in order and one at a time. Running a date again adds nothing. An earlier
+  date, or a stored date whose data has changed since, stops with an error and stores nothing.
+- **New strategies:** changing a setting, the ETF list or the regime configuration starts a new
+  strategy, which holds nothing yet.
+
+```bash
+python -m portfolio_optimization.evaluation
+```
+
+This runs the evaluation, whose rules were fixed in advance in the
+[protocol](../docs/stage_6_evaluation_protocol.md). It takes about a minute, only reads the database
+and writes its report to `data/reports/stage_6/`. Regimes made no clear difference compared with a
+moving average of recent risk; see the [results](../docs/stage_6_evaluation_results.md).
+
+The parts:
 
 - **`contracts.py`** fixes units, the objective, trading cost, solver scaling and leftover cash, and
   rejects impossible problems.
@@ -18,8 +43,11 @@ but no command runs it yet.
 - **`artifacts.py`, `persistence.py`** (migration `20261228_08`) store each portfolio once, with the
   problem it solves and the regimes' status. Saving the same run again adds nothing. Weights that
   are not the best allowed, such as those of a failed solve, are refused on saving and on loading.
-- **`evaluation/protocol.py`** locks the evaluation dates and numbers, explained in
-  [`docs/stage_6_evaluation_protocol.md`](../docs/stage_6_evaluation_protocol.md).
+- **`service.py`, `cli.py`** join these for one date.
+- **`evaluation/`** follows the protocol. `protocol.py` locks its dates and numbers, `strategies.py`
+  defines the seven strategies, `simulation.py` holds a portfolio from trade to trade with costs,
+  `measures.py` has the Sharpe ratio and its bootstrap test, and `report.py` runs everything.
 
-Settings are in the `portfolio_optimization` section of `config/base.yaml`. Instruments and lookback
+Tables: [`docs/stage_6_data_dictionary.md`](../docs/stage_6_data_dictionary.md). Settings are in the
+`portfolio_optimization` section of `config/base.yaml`. Instruments and lookback
 come from `monte_carlo`, so both stages estimate risk from the same data.

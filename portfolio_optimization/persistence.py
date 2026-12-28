@@ -123,6 +123,17 @@ class PortfolioRepository:
         with self._engine.connect() as connection:
             return _load(connection, portfolio_key)
 
+    def runs_after(self, family_key: str, cutoff: datetime | None) -> dict[str, datetime]:
+        """``as_of`` by key of the family's runs later than ``cutoff``, or of all if it is None."""
+
+        runs = select(portfolio_runs.c.portfolio_key, portfolio_runs.c.as_of).where(
+            portfolio_runs.c.family_key == family_key
+        )
+        if cutoff is not None:
+            runs = runs.where(portfolio_runs.c.as_of > cutoff)
+        with self._engine.connect() as connection:
+            return {row.portfolio_key: row.as_of for row in connection.execute(runs)}
+
     def latest_run(self, family_key: str, as_of: datetime) -> PortfolioRecord | None:
         """The family's run with the latest cutoff at or before ``as_of``, or None.
 

@@ -1,11 +1,11 @@
 # AegisQuant
 
 AegisQuant is a regime-aware quantitative research and portfolio-management platform. The project
-has implemented **Stages 0–5**: the reproducible foundation, a versioned and audited daily OHLCV
+has implemented **Stages 0–6**: the reproducible foundation, a versioned and audited daily OHLCV
 pipeline for the approved 20-ETF research universe, deterministic point-in-time feature engineering,
-walk-forward Gaussian HMM regime detection, evaluated volatility forecasting, and Monte Carlo
-scenario simulation. Portfolio logic, risk calculations, execution, backtests, agents, and dashboard
-functionality remain unimplemented.
+walk-forward Gaussian HMM regime detection, evaluated volatility forecasting, Monte Carlo scenario
+simulation, and convex portfolio optimization. Risk limits, execution, the full backtesting harness,
+agents, and dashboard functionality remain unimplemented.
 
 The authoritative architecture and build order are in
 [`docs/AegisQuant_Master_Development_Blueprint.md`](docs/AegisQuant_Master_Development_Blueprint.md).
@@ -234,6 +234,22 @@ python -m monte_carlo --as-of 2026-09-04T21:00:00Z
 This calibrates, simulates and stores one scenario run, conditioned on Stage 3 regimes when they are
 usable. See the [measured results](docs/stage_5_evaluation_results.md) and
 [`monte_carlo/README.md`](monte_carlo/README.md).
+
+## Stage 6 portfolio optimization
+
+```bash
+python -m portfolio_optimization --as-of 2026-09-04T21:00:00Z
+python -m portfolio_optimization.evaluation
+```
+
+The first command turns the risk estimate into target weights for the 20 ETFs, checks them and
+stores them. Run dates in order, because each portfolio starts from the one before it. The second
+command runs the predeclared evaluation in about a minute and stores nothing in the database.
+
+Every one of 3,465 test solves was optimal. Using regimes made no clear difference compared with a
+simple moving average of recent risk; see the
+[measured results](docs/stage_6_evaluation_results.md) and
+[`portfolio_optimization/README.md`](portfolio_optimization/README.md).
 
 ## Quality checks
 

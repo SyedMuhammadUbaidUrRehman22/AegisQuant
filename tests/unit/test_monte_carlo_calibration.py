@@ -25,6 +25,7 @@ from monte_carlo.calibration import (
     build_return_panel,
     calibrate_market,
     calibrate_regimes,
+    estimate_ewma_parameters,
     estimate_market_parameters,
     estimate_regime_parameters,
     horizon_covariance,
@@ -362,6 +363,23 @@ def test_state_shrinkage_reflects_sample_size_and_regime_difference() -> None:
     # Pooled variance is 1.75 and the state's 4, so with Gaussian entry variances the squared
     # distance is 20 * 2.25^2 = 101 and the noise 420 * 16 / 250 = 27: 27 / (101 + 27) = 0.21.
     assert intensity(2.0, 250) == pytest.approx(0.21, abs=0.03)
+
+
+def test_ewma_weights_recent_sessions_more_and_shrinks_toward_equal_weights() -> None:
+    panel, _ = _regime_data()
+    recent = estimate_ewma_parameters(panel, 0.97)
+    sample = np.cov(panel.values, rowvar=False, aweights=0.97 ** np.arange(399, -1, -1))
+    equally = estimate_market_parameters(panel).parameters.covariance
+    assert 0 < recent.shrinkage < 1
+    covariance = recent.parameters.covariance
+    expected = (1 - recent.shrinkage) * sample + recent.shrinkage * equally
+    np.testing.assert_allclose(covariance, expected, rtol=1e-10)
+    # The history ends in a stressed block, so recent sessions are more volatile.
+    assert covariance.trace() > equally.trace()
+    np.testing.assert_allclose(recent.parameters.log_mean, -np.diag(covariance) / 2)
+    for decay in (0.0, 1.0):
+        with pytest.raises(ValueError, match="decay"):
+            estimate_ewma_parameters(panel, decay)
 
 
 def test_near_singular_state_covariances_stay_positive_semidefinite() -> None:
