@@ -53,11 +53,11 @@ def build_problem(
     elif regimes is None:
         raise ValueError(f"regime_effect {effect!r} needs a calibration with regimes")
 
-    normal = _simple_covariance(calibrated.market.parameters, settings.holding_sessions)
+    normal = simple_covariance(calibrated.market.parameters, settings.holding_sessions)
     covariance, risk_aversion = normal, settings.risk_aversion
     if isinstance(regimes, RegimeCalibration):
         if effect in ("covariance", "both"):
-            current = _simple_covariance(regimes.parameters, settings.holding_sessions)
+            current = simple_covariance(regimes.parameters, settings.holding_sessions)
             covariance = at_least_normal(current, normal)
         if effect in ("risk_aversion", "both"):
             stressed = _stressed_probability(regimes.parameters)
@@ -88,9 +88,9 @@ def at_least_normal(current: FloatArray, normal: FloatArray) -> FloatArray:
     return current if current.sum() > normal.sum() else normal
 
 
-def _simple_covariance(
-    parameters: MarketParameters | RegimeParameters, sessions: int
-) -> FloatArray:
+def simple_covariance(parameters: MarketParameters | RegimeParameters, sessions: int) -> FloatArray:
+    """Covariance of simple returns over the next ``sessions``, see "Risk" above."""
+
     return np.asarray(np.expm1(horizon_covariance(parameters, sessions)), dtype=np.float64)
 
 

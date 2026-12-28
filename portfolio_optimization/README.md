@@ -18,7 +18,16 @@ is still stored, at normal risk, and a warning says why.
 - **New strategies:** changing a setting, the ETF list or the regime configuration starts a new
   strategy, which holds nothing yet.
 
-The evaluation is still to come. The parts:
+```bash
+python -m portfolio_optimization.evaluation
+```
+
+This runs the evaluation, whose rules were fixed in advance in the
+[protocol](../docs/stage_6_evaluation_protocol.md). It takes about a minute, only reads the database
+and writes its report to `data/reports/stage_6/`. Regimes made no clear difference compared with a
+moving average of recent risk; see the [results](../docs/stage_6_evaluation_results.md).
+
+The parts:
 
 - **`contracts.py`** fixes units, the objective, trading cost, solver scaling and leftover cash, and
   rejects impossible problems.
@@ -35,8 +44,10 @@ The evaluation is still to come. The parts:
   problem it solves and the regimes' status. Saving the same run again adds nothing. Weights that
   are not the best allowed, such as those of a failed solve, are refused on saving and on loading.
 - **`service.py`, `cli.py`** join these for one date.
-- **`evaluation/protocol.py`** locks the evaluation dates and numbers, explained in
-  [`docs/stage_6_evaluation_protocol.md`](../docs/stage_6_evaluation_protocol.md).
+- **`evaluation/`** follows the protocol. `protocol.py` locks its dates and numbers, `strategies.py`
+  defines the seven strategies, `simulation.py` holds a portfolio from trade to trade with costs,
+  `measures.py` has the Sharpe ratio and its bootstrap test, and `report.py` runs everything.
 
-Settings are in the `portfolio_optimization` section of `config/base.yaml`. Instruments and lookback
+Tables: [`docs/stage_6_data_dictionary.md`](../docs/stage_6_data_dictionary.md). Settings are in the
+`portfolio_optimization` section of `config/base.yaml`. Instruments and lookback
 come from `monte_carlo`, so both stages estimate risk from the same data.

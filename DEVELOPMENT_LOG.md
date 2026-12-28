@@ -1842,3 +1842,23 @@ session during this audit. They were not changed or validated here.
 - **Integration fixes.** Removed a staleness setting that calibration did not use. The fallback
   reason is part of the run identity, so a later conditioned run cannot conflict with it.
 - **Open.** Gaussian shocks understate tail losses.
+
+## Stage 6 completion - 2026-12-28
+
+- **Scope.** A CVXPY mean-variance optimizer with position limits and trading costs, a separate
+  check of every solution, a portfolio store (migration `20261228_08`), a command for one date and a
+  walk-forward evaluation. The evaluation's dates, strategies and single test were committed before
+  any portfolio return was computed.
+- **Exit test.** Passed: all 3,465 solves were optimal, on 166 decision dates and on every session
+  of a calm year, the COVID crash and the 2022 rate hikes.
+- **Regimes.** No clear difference from an EWMA: Sharpe ratio 0.649 against 0.633 after costs, with
+  a 95% interval of [-0.155, +0.188] for the difference. No default was changed because of it.
+- **Equal weight.** The default strategy had less risk and less return than equal weight, and about
+  the same Sharpe ratio (0.65 and 0.67).
+- **Changed on review.** Regimes can only raise the risk estimate. Before, calm markets made the
+  portfolio take 1.4 to 1.5 times the risk of equal weight. This was changed before any return was
+  computed.
+- **Shared with Stage 5.** Scenarios and portfolios now use the same risk estimate. Stage 5's
+  results are unchanged.
+- **Not verified.** The evaluation ran on returns rebuilt from the raw price files, because
+  `aegis_research` was not running. Their hashes match the ones documented for that database.

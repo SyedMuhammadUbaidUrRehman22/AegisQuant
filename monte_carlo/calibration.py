@@ -276,6 +276,21 @@ def estimate_market_parameters(
     return _market(panel.instrument_ids, panel.values, drift)
 
 
+def estimate_ewma_parameters(
+    panel: ReturnPanel, decay: float, *, drift: DriftPolicy = "zero"
+) -> MarketCalibration:
+    """Regime-free parameters in which a session counts ``decay`` times as much as the next one.
+
+    This is the estimator for one regime, with these weights in place of the regime's probabilities.
+    It is therefore shrunk toward the equally weighted estimate.
+    """
+
+    if not 0 < decay < 1:
+        raise ValueError("decay must be between 0 and 1")
+    ages = np.arange(len(panel.sessions), dtype=np.float64)[::-1]
+    return _state(panel.values, decay**ages, estimate_market_parameters(panel, drift=drift), drift)
+
+
 def _market(
     instrument_ids: tuple[int, ...], values: FloatArray, drift: DriftPolicy
 ) -> MarketCalibration:
@@ -647,8 +662,16 @@ def calibrate_market(
         lookback_sessions=lookback_sessions,
         calendar=calendar,
     )
+    return calibrate_panel(panel, drift=drift, regimes=regimes)
+
+
+def calibrate_panel(
+    panel: ReturnPanel, *, drift: DriftPolicy, regimes: RegimeSource | None
+) -> CalibratedMarket:
+    """``calibrate_market`` on returns that were already read."""
+
     config: dict[str, ConfigValue] = {
-        "lookback_sessions": lookback_sessions,
+        "lookback_sessions": len(panel.sessions),
         "drift_policy": drift,
         "regime_conditioning": regimes is not None,
     }
