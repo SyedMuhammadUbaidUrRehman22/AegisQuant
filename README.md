@@ -132,7 +132,8 @@ mappings, ingestion audit records, canonical OHLCV, corporate actions, and the T
 hypertable. Stage 2 adds the versioned `feature_values` table. Stage 3 adds
 `regime_models` and `regime_history`. Stage 4 adds `forecast_models` and `forecasts`.
 Stage 5 adds `scenario_runs` and `scenario_summaries`. Stage 6 adds `portfolio_runs` and
-`portfolio_weights`.
+`portfolio_weights`. Stage 7 adds `risk_decisions`, `risk_measures`, `risk_checks`,
+`kill_switch_trips` and `kill_switch_resets`.
 
 With a database running, either set `AEGISQUANT_DATABASE_URL` to a full SQLAlchemy URL or export the
 individual database variables, then run:

@@ -1,0 +1,186 @@
+# Stage 7 Risk Decision and Kill Switch Contract
+
+Schema revision: `20261228_09` (revises `20261228_08`). Table metadata: `risk_engine/tables.py`.
+Identities: `risk_engine/artifacts.py`. Writer and point-in-time reader:
+`risk_engine/persistence.py`.
+
+Stage 7 stores one decision per Stage 6 portfolio, accepted or vetoed, with the risk it measured and
+every rule it checked. It also stores each trip of a kill switch and each reset. Rows are only
+added. A decision takes about 20 small rows. Timestamps are timezone-aware UTC.
+
+Units follow `risk_engine/contracts.py`: losses are positive decimals of portfolio value, so a `var`
+of 0.025 is a loss of 2.5%, and nothing is annualized.
+
+## Identity
+
+Each key is the SHA-256 of canonical JSON (sorted keys, no whitespace, no `NaN`) over:
+
+- **`decision_key`:** `portfolio_key`, `engine_version`, `settings`, every measure, and every check
+  in its order;
+- **`trip_key`:** `family_key`, `engine_version`, `session`, `drawdown`, `max_drawdown` and
+  `data_hash`;
+- **`reset_key`:** `trip_key`, `session`, `person` and `reason`.
+
+Unlike Stage 6's weights, a VaR cannot be recomputed without the prices behind it. Results are
+therefore part of the key. The `outcome` is not, because it follows from the checks. Every load
+recomputes the key and the outcome, so an edited row raises.
+
+## Tables
+
+### `risk_decisions`
+
+| Column | Type | Null | Meaning |
+| --- | --- | --- | --- |
+| `portfolio_key` | `VARCHAR(64)` | no | The judged portfolio. As the primary key, it allows one decision only. |
+| `decision_key` | `VARCHAR(64)` | no | Identity described above. |
+| `engine_version` | `INTEGER` | no | Positive; raise it when a change to the code changes a decision or a trip. |
+| `settings` | `JSON` | no | Everything configured that the decision depends on, above all the limits. `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
+| `outcome` | `VARCHAR(32)` | no | `accepted`, `accepted_reducing_risk` (the VaR is above its limit, but VaR and CVaR are both below those of the current holdings) or `vetoed`. |
+| `created_at` | `TIMESTAMPTZ` | no | Insert time (`now()`). |
+
+A decision is made for the close in the portfolio's `as_of`, which is stored in `portfolio_runs`.
+
+| Name | Definition |
+| --- | --- |
+| `pk_risk_decisions` | Primary key `(portfolio_key)`. |
+| `fk_risk_decisions_portfolio_key_portfolio_runs` | References `portfolio_runs` `ON DELETE RESTRICT`. |
+| `ck_risk_decisions_decision_key_format` | Matches `^[0-9a-f]{64}$`. |
+| `ck_risk_decisions_version_positive`, `..._settings_object`, `..._outcome_known` | Version above zero; a JSON object; one of the three outcomes. |
+
+### `risk_measures`
+
+| Column | Type | Null | Meaning |
+| --- | --- | --- | --- |
+| `portfolio_key` | `VARCHAR(64)` | no | The decision. |
+| `holdings` | `VARCHAR(16)` | no | `proposed`: the judged weights. `held`: the current holdings at the same close; there are no such rows before the first purchase. |
+| `method` | `VARCHAR(32)` | no | `scaled_historical` decides. `historical`, `parametric` and `monte_carlo` only inform. |
+| `horizon_sessions` | `INTEGER` | no | Length of the period that the loss covers. Only one session decides. |
+| `var` | `DOUBLE PRECISION` | no | Loss exceeded with a probability of one minus the `confidence` in the settings. |
+| `cvar` | `DOUBLE PRECISION` | no | Average of the losses from `var` upwards. |
+| `created_at` | `TIMESTAMPTZ` | no | Insert time. |
+
+| Name | Definition |
+| --- | --- |
+| `pk_risk_measures` | Primary key `(portfolio_key, holdings, method, horizon_sessions)`. |
+| `fk_risk_measures_portfolio_key_risk_decisions` | References `risk_decisions` `ON DELETE RESTRICT`. |
+| `ck_risk_measures_holdings_known`, `..._method_known`, `..._horizon_positive` | Known names; at least one session. |
+| `ck_risk_measures_loss_range` | `var` and `cvar` between -1 and 1; also rejects `NaN`. |
+| `ck_risk_measures_cvar_not_below_var` | `cvar` is at least `var`, up to rounding of 1e-12. |
+
+### `risk_checks`
+
+| Column | Type | Null | Meaning |
+| --- | --- | --- | --- |
+| `portfolio_key` | `VARCHAR(64)` | no | The decision. |
+| `position` | `INTEGER` | no | Order of the checks, from 0. |
+| `rule` | `VARCHAR(32)` | no | `value_at_risk`, `instrument_weight`, `group_weight`, `kill_switch`, `regime_signal` or `regime_model`. Every decision has each rule at least once. |
+| `subject` | `TEXT` | yes | The ETF or group that was measured; null for the whole portfolio. For `instrument_weight` it is the largest position. |
+| `result` | `VARCHAR(16)` | no | `passed`, `warning` or `breached`. |
+| `measured` | `DOUBLE PRECISION` | yes | The measured value: a loss, a share, a drawdown, sessions or missed refits. Null if regimes are switched off or have no history. |
+| `limit_value` | `DOUBLE PRECISION` | no | The largest value still allowed. (`limit` is a reserved word in SQL.) |
+| `reason` | `TEXT` | no | The finding in words, as in the log. |
+| `created_at` | `TIMESTAMPTZ` | no | Insert time. |
+
+| Name | Definition |
+| --- | --- |
+| `pk_risk_checks` | Primary key `(portfolio_key, position)`. |
+| `fk_risk_checks_portfolio_key_risk_decisions` | References `risk_decisions` `ON DELETE RESTRICT`. |
+| `ck_risk_checks_position_nonnegative`, `..._rule_known`, `..._result_known` | Position from 0; known names. |
+| `ck_risk_checks_subject_nonblank`, `..._reason_nonblank` | Neither is blank. |
+| `ck_risk_checks_measured_present` | Only the two regime rules may lack a measured value. |
+| `ck_risk_checks_measured_finite`, `..._limit_finite` | Neither is infinite or `NaN`. |
+| `ck_risk_checks_breach_recorded` | A value above its limit, by more than rounding of 1e-12, is a breach. |
+
+The limits, measured values and reasons of a veto:
+
+```sql
+SELECT rule, subject, measured, limit_value, reason
+FROM risk_checks
+WHERE portfolio_key = :portfolio_key AND result = 'breached'
+ORDER BY position;
+```
+
+### `kill_switch_trips`
+
+| Column | Type | Null | Meaning |
+| --- | --- | --- | --- |
+| `trip_key` | `VARCHAR(64)` | no | Primary key; identity described above. |
+| `family_key` | `VARCHAR(64)` | no | The strategy, as in `portfolio_runs`. It is not unique there, so it cannot be a foreign key. |
+| `engine_version` | `INTEGER` | no | As in `risk_decisions`. |
+| `session` | `TIMESTAMPTZ` | no | The first close at which the drawdown was above its limit. |
+| `drawdown` | `DOUBLE PRECISION` | no | Fall from the peak at that close, after costs. |
+| `max_drawdown` | `DOUBLE PRECISION` | no | The limit that was broken. |
+| `data_hash` | `VARCHAR(64)` | no | SHA-256 of the returns that the drawdown was computed from. |
+| `created_at` | `TIMESTAMPTZ` | no | Insert time, which can be later than `session` if nothing ran in between. |
+
+| Name | Definition |
+| --- | --- |
+| `pk_kill_switch_trips` | Primary key `(trip_key)`. |
+| `uq_kill_switch_trips_family_key_session` | One trip per strategy and close. Its index also serves the reads. |
+| `ck_kill_switch_trips_trip_key_format`, `..._family_key_format`, `..._data_hash_format` | Each matches `^[0-9a-f]{64}$`. |
+| `ck_kill_switch_trips_version_positive` | Version above zero. |
+| `ck_kill_switch_trips_drawdown_above_limit` | `drawdown` is above a positive `max_drawdown` and at most 1; also rejects `NaN`. |
+
+### `kill_switch_resets`
+
+| Column | Type | Null | Meaning |
+| --- | --- | --- | --- |
+| `trip_key` | `VARCHAR(64)` | no | The trip that was reset. As the primary key, it allows one reset only. |
+| `reset_key` | `VARCHAR(64)` | no | Identity described above. |
+| `session` | `TIMESTAMPTZ` | no | The close from which drawdown is counted anew. Never before the trip; the code checks this, the database does not. |
+| `person` | `TEXT` | no | Who reset it, as given. Nothing proves the name until there are logins (Stage 10). |
+| `reason` | `TEXT` | no | Why. |
+| `created_at` | `TIMESTAMPTZ` | no | Insert time: when the person did it. |
+
+| Name | Definition |
+| --- | --- |
+| `pk_kill_switch_resets` | Primary key `(trip_key)`. |
+| `fk_kill_switch_resets_trip_key_kill_switch_trips` | References `kill_switch_trips` `ON DELETE RESTRICT`. |
+| `ck_kill_switch_resets_reset_key_format` | Matches `^[0-9a-f]{64}$`. |
+| `ck_kill_switch_resets_person_nonblank`, `..._reason_nonblank` | Neither is blank. |
+
+## Writes
+
+- `save_decision` writes a decision with its measures and checks in one transaction: either
+  everything persists or nothing does. A decision is final. Saving the same one again adds nothing,
+  and another one on the same portfolio raises.
+- `save_trip` refuses a trip while an earlier one is not reset, and a trip that is not after the last
+  reset. This is a check in the code and not a lock. If two runs at the same moment store different
+  trips, both block until both are reset.
+- `save_reset` needs a stored trip. A trip can be reset once; another reset of it raises.
+
+## Reads
+
+- `load_decision(portfolio_key)` returns the decision, or raises `KeyError` if the portfolio has not
+  been judged.
+- `latest_event(family_key, as_of)` returns what last happened to a strategy's switch, as known at
+  the close `as_of`. A trip means that every new portfolio is blocked. A reset means that drawdown is
+  counted from its `session`. `None` means that the switch has never tripped. Later events are never
+  returned.
+
+## Known limits
+
+- **Edits are noticed, not prevented.** The database allows an edit, but reading the row then raises.
+  This catches mistakes. It does not stop someone who also recomputes the key.
+- **Deleted rows.** Without its decision a portfolio counts as not judged, and without its reset a
+  switch stays tripped, so both block. A deleted trip that was not reset is not noticed on reading.
+- **One switch per strategy.** Changing a setting of Stage 6 makes another strategy, and its switch
+  has not tripped. A tripped switch therefore does not block the new strategy.
+
+## Configuration
+
+The `risk_engine` section of `config/base.yaml`. Instruments and lookback come from the
+`monte_carlo` section and the trading cost from `portfolio_optimization`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `confidence` | `0.99` | Probability with which a loss stays within the VaR. |
+| `max_var` | `0.025` | Largest one-day VaR. |
+| `max_weight` | `0.25` | Largest share of one ETF. |
+| `groups` | `equity` 0.75, `bond` 1.0, `commodity` 0.30 | Largest share of each group. Each ETF is in exactly one. |
+| `warn_drawdown` | `0.10` | Drawdown above which a warning is logged. |
+| `max_drawdown` | `0.15` | Drawdown above which the kill switch trips. |
+| `max_signal_age_sessions` | `5` | Oldest regime signal that only warns. |
+| `max_missed_refits` | `1` | Missed refits of the regime model that only warn. |
+| `volatility_decay` | `0.94` | Weight that past volatility keeps each day in the deciding VaR. |
+| `volatility_start_sessions` | `60` | Sessions that only start this average. |

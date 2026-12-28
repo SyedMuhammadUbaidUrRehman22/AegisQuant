@@ -15,8 +15,16 @@ from monte_carlo import tables as scenario_tables
 from portfolio_optimization import tables as portfolio_tables
 from regime_detection import tables as regime_tables
 from representation_learning import tables as forecast_tables
+from risk_engine import tables as risk_tables
 
-_ = (feature_tables, regime_tables, forecast_tables, scenario_tables, portfolio_tables)
+_ = (
+    feature_tables,
+    regime_tables,
+    forecast_tables,
+    scenario_tables,
+    portfolio_tables,
+    risk_tables,
+)
 
 alembic_config = context.config
 
