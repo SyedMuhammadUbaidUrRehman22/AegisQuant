@@ -19,7 +19,7 @@ from monte_carlo.calibration import RETURN_FEATURE
 from portfolio_optimization import cli, service
 from portfolio_optimization.contracts import FloatArray, OptimizationError, RegimeStatus
 from portfolio_optimization.persistence import PortfolioRepository
-from portfolio_optimization.service import PortfolioRun, run_portfolio
+from portfolio_optimization.service import PortfolioRun, Strategy, run_portfolio
 from portfolio_optimization.tables import portfolio_runs, portfolio_weights
 from tests.integration.test_stage3_materialization import SESSIONS
 from tests.integration.test_stage5_calibration import TWO_STATES, _bar_end, _materialize, _seed
@@ -53,9 +53,9 @@ def _store_returns(
 
 
 def _run(engine: Engine, session: int, **changes: object) -> PortfolioRun:
-    return run_portfolio(
-        engine,
-        as_of=_bar_end(session),
+    """Every portfolio counts as accepted here. Vetoes have their own tests in Stage 7."""
+
+    strategy = Strategy(
         symbols=("SPY", "TLT", "USO"),
         lookback_sessions=150,
         settings=STRATEGY.model_copy(update=changes),
@@ -66,6 +66,7 @@ def _run(engine: Engine, session: int, **changes: object) -> PortfolioRun:
         min_state_sessions=5,
         max_label_drift=10,
     )
+    return run_portfolio(engine, strategy, as_of=_bar_end(session), is_accepted=lambda _: True)
 
 
 def test_each_portfolio_starts_from_the_one_before(

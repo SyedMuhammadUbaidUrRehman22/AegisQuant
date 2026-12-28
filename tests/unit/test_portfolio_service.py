@@ -1,8 +1,9 @@
 """Current holdings worked out by hand, and the command without a database."""
 
 import json
+from dataclasses import replace
 from datetime import timedelta
-from unittest.mock import ANY, Mock
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -18,7 +19,12 @@ from portfolio_optimization.contracts import (
     drift_weights,
     one_way_turnover,
 )
-from portfolio_optimization.service import PortfolioRun, current_holdings
+from portfolio_optimization.service import (
+    PortfolioRun,
+    Strategy,
+    accepted_portfolios,
+    current_holdings,
+)
 from regime_detection.service import WalkForwardConfig
 from tests.unit.test_portfolio_artifacts import AS_OF, BEST, _problem, _record
 
@@ -64,6 +70,25 @@ def test_holdings_older_than_the_returns_are_refused() -> None:
         current_holdings(last, _panel())
 
 
+def test_only_accepted_portfolios_were_bought() -> None:
+    """Rows have no order. The run on the date itself does not count, so nobody asks about it."""
+
+    runs = {"third": SESSIONS[3], "first": SESSIONS[0], "today": SESSIONS[4], "vetoed": SESSIONS[2]}
+    repository = Mock(runs_after=Mock(return_value=runs), load=lambda key: key)
+    verdicts = {"first": True, "vetoed": False, "third": True}
+    bought = accepted_portfolios(repository, "family", SESSIONS[4], verdicts.__getitem__)
+    assert list(bought) == ["third", "first"]
+
+
+def test_holdings_are_unknown_while_a_portfolio_is_not_judged() -> None:
+    runs = {"first": SESSIONS[0], "open": SESSIONS[2]}
+    repository = Mock(runs_after=Mock(return_value=runs), load=lambda key: key)
+    verdicts = {"first": True, "open": None}
+    bought = accepted_portfolios(repository, "family", SESSIONS[4], verdicts.__getitem__)
+    with pytest.raises(ValueError, match="the portfolio for 2026-12-06 has not been judged"):
+        next(bought)
+
+
 def _install(
     monkeypatch: pytest.MonkeyPatch, outcome: PortfolioRun | Exception
 ) -> tuple[Mock, Mock, Settings]:
@@ -88,19 +113,24 @@ def test_command_runs_the_configured_strategy_and_prints_it(
     record = _record(problem=_problem(previous_weights=held), target=target)
     outcome = PortfolioRun(record, AS_OF - timedelta(days=30), created=True)
     engine, run, settings = _install(monkeypatch, outcome)
+    decisions = Mock()
+    monkeypatch.setattr(cli, "RiskRepository", decisions)
     assert cli.main(["--as-of", "2026-12-04T16:00:00-05:00"]) == 0
-    regime = settings.regime_detection
+    decisions.assert_called_once_with(engine)
+    strategy = run.call_args.args[1]
     run.assert_called_once_with(
-        engine,
-        as_of=AS_OF,
+        engine, strategy, as_of=AS_OF, is_accepted=decisions.return_value.is_accepted
+    )
+    regime = settings.regime_detection
+    assert replace(strategy, calendar=None) == Strategy(
         symbols=("TLT", "SPY"),
         lookback_sessions=settings.monte_carlo.lookback_sessions,
         settings=settings.portfolio_optimization,
         regime_config=WalkForwardConfig(**regime.model_dump(exclude={"instruments"})),
         regime_symbol="SPY",
-        calendar=ANY,
+        calendar=None,
     )
-    assert run.call_args.kwargs["calendar"].code == "XNYS"
+    assert strategy.calendar.code == "XNYS"
     engine.dispose.assert_called_once_with()
     assert json.loads(capsys.readouterr().out) == {
         "portfolio_key": record.portfolio_key,

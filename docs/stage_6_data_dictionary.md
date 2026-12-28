@@ -103,10 +103,15 @@ A record can only be created with the best weights its problem allows, up to rou
 a failed solve is therefore refused before it reaches the database. `load` makes the same check and
 recomputes both keys, so an edited row raises.
 
-`python -m portfolio_optimization` adds one rule: a strategy's dates are stored in order, because
-each portfolio starts from the one before it. An earlier date, or a stored date whose data has
-changed since, is refused. This is a check in the code and not a lock, so do not run two dates of
-one strategy at the same time.
+`python -m portfolio_optimization` adds two rules, because each portfolio starts from the last one
+that Stage 7 accepted:
+
+- **In order:** an earlier date, or a stored date whose data has changed since, is refused.
+- **Judged:** a new date is refused while an earlier portfolio of the strategy has no decision in
+  `risk_decisions`.
+
+These are checks in the code and not locks, so do not run two dates of one strategy at the same
+time.
 
 ## Point-in-time reads
 

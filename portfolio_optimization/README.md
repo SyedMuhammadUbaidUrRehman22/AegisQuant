@@ -11,10 +11,13 @@ This solves, checks and stores the portfolio for the last session completed by `
 its weights. Run Stage 2 for that date first, and Stage 3 too: without usable regimes the portfolio
 is still stored, at normal risk, and a warning says why.
 
-- **Holdings:** each portfolio starts from the strategy's previous one, moved by prices. Until
-  Stage 8 executes orders, a portfolio counts as traded in full at the close of the next session.
-- **Order:** run dates in order and one at a time. Running a date again adds nothing. An earlier
-  date, or a stored date whose data has changed since, stops with an error and stores nothing.
+- **Holdings:** each portfolio starts from the last one that [Stage 7](../risk_engine/README.md)
+  accepted, moved by prices. Until Stage 8 executes orders, an accepted portfolio counts as traded
+  in full at the close of the next session. A vetoed one is never bought.
+- **Order:** run dates in order and one at a time, and judge each portfolio with
+  `python -m risk_engine check` before the next date. Running a date again adds nothing. An earlier
+  date, a date after a portfolio that was not judged, or a stored date whose data has changed since
+  stops with an error and stores nothing.
 - **New strategies:** changing a setting, the ETF list or the regime configuration starts a new
   strategy, which holds nothing yet.
 

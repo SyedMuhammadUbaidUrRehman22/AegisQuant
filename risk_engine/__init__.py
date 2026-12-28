@@ -1,1 +1,1 @@
-"""Risk management package reserved for Stage 7."""
+"""Stage 7 risk management engine."""

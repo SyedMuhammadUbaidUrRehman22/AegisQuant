@@ -11,6 +11,7 @@ from config.settings import (
     PortfolioOptimizationSettings,
     RegimeDetectionSettings,
     RepresentationLearningSettings,
+    RiskEngineSettings,
     Settings,
     load_settings,
 )
@@ -243,4 +244,74 @@ def test_weight_limit_must_allow_full_investment() -> None:
 
     payload["portfolio_optimization"]["max_weight"] = 0.049
     with pytest.raises(ValidationError, match="cannot reach 100% with the 20"):
+        Settings.model_validate(payload)
+
+
+def _group(max_weight: float, *symbols: str) -> dict[str, object]:
+    return {"max_weight": max_weight, "instruments": symbols}
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"confidence": 99}, "less than 1"),
+        ({"confidence": 0.01}, "greater than or equal to 0.9"),
+        ({"max_var": 2.5}, "less than or equal to 0.2"),
+        ({"max_var": 0}, "greater than 0"),
+        ({"max_weight": 25}, "less than or equal to 1"),
+        ({"max_drawdown": 15}, "less than 1"),
+        ({"max_drawdown": float("nan")}, "finite number"),
+        ({"warn_drawdown": 0.15}, "warn_drawdown must be below max_drawdown"),
+        ({"max_signal_age_sessions": -1}, "greater than or equal to 0"),
+        ({"max_missed_refits": -1}, "greater than or equal to 0"),
+        ({"volatility_decay": 1}, "less than 1"),
+        ({"volatility_start_sessions": 0}, "greater than or equal to 1"),
+        ({"groups": {"all": _group(1.0)}}, "at least 1 item"),
+        ({"groups": {"all": _group(100, "SPY")}}, "less than or equal to 1"),
+        ({"groups": {"a": _group(1.0, "SPY"), "b": _group(1.0, "SPY")}}, "in one group only"),
+        # Limits that no fully invested portfolio can meet: 20 ETFs at 4%, or two small groups.
+        ({"max_weight": 0.04}, "room for 80% of a portfolio"),
+        (
+            {"groups": {"a": _group(0.5, "SPY", "QQQ", "IWM"), "b": _group(0.2, "TLT", "IEF")}},
+            "room for 70% of a portfolio",
+        ),
+        ({"groups": {}}, "room for 0% of a portfolio"),
+        ({"horizon_sessions": 21}, "Extra inputs are not permitted"),
+    ],
+)
+def test_risk_engine_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    """Invalid limits fail validation, and the one-day horizon cannot be configured."""
+
+    payload = load_settings("dev", environ={}).risk_engine.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        RiskEngineSettings.model_validate(payload)
+
+
+def test_an_instrument_without_a_risk_group_is_refused() -> None:
+    """Otherwise a new ETF would escape the group limits, or a removed one stay in a group."""
+
+    payload = load_settings("dev", environ={}).model_dump()
+    instruments = payload["monte_carlo"]["instruments"]
+
+    payload["monte_carlo"]["instruments"] = (*instruments, "XLV")
+    with pytest.raises(ValidationError, match=r"missing or unknown: \['XLV'\]"):
+        Settings.model_validate(payload)
+
+    payload["monte_carlo"]["instruments"] = tuple(item for item in instruments if item != "USO")
+    with pytest.raises(ValidationError, match=r"missing or unknown: \['USO'\]"):
+        Settings.model_validate(payload)
+
+
+def test_the_var_needs_enough_past_days() -> None:
+    """At 99%, one of 99 past days is the VaR. Sixty more only start the volatility average."""
+
+    payload = load_settings("dev", environ={}).model_dump()
+    payload["monte_carlo"]["lookback_sessions"] = 159
+    Settings.model_validate(payload)
+
+    payload["monte_carlo"]["lookback_sessions"] = 158
+    with pytest.raises(ValidationError, match=r"98 past days are too few for a VaR at 0\.99"):
         Settings.model_validate(payload)
