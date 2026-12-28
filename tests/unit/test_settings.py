@@ -8,8 +8,10 @@ from sqlalchemy import make_url
 
 from config.settings import (
     MonteCarloSettings,
+    PortfolioOptimizationSettings,
     RegimeDetectionSettings,
     RepresentationLearningSettings,
+    Settings,
     load_settings,
 )
 from data_pipeline.universe import STAGE_1_UNIVERSE
@@ -203,3 +205,42 @@ def test_monte_carlo_settings_reject_invalid_values(
 
     with pytest.raises(ValidationError, match=message):
         MonteCarloSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"expected_returns": "forecast"}, "'equal_weight', 'historical' or 'zero'"),
+        ({"regime_effect": "always"}, "'covariance', 'risk_aversion', 'both' or 'none'"),
+        ({"stressed_risk_multiplier": 0.5}, "greater than or equal to 1"),
+        ({"risk_aversion": 0}, "greater than 0"),
+        ({"risk_aversion": float("nan")}, "finite number"),
+        ({"max_weight": 0}, "greater than 0"),
+        ({"max_weight": 25}, "less than or equal to 1"),
+        ({"cost_per_side": 0.05}, "less than or equal to 0.01"),
+        ({"cost_per_side": -0.0005}, "greater than or equal to 0"),
+        ({"holding_sessions": 0}, "greater than or equal to 1"),
+        ({"lookback_sessions": 252}, "Extra inputs are not permitted"),
+    ],
+)
+def test_portfolio_optimization_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    """Invalid settings fail validation, and the lookback cannot differ from Stage 5's."""
+
+    payload = load_settings("dev", environ={}).portfolio_optimization.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        PortfolioOptimizationSettings.model_validate(payload)
+
+
+def test_weight_limit_must_allow_full_investment() -> None:
+    """A limit that cannot reach 100% across the 20 instruments is rejected when loading."""
+
+    payload = load_settings("dev", environ={}).model_dump()
+    payload["portfolio_optimization"]["max_weight"] = 0.05
+    assert Settings.model_validate(payload).portfolio_optimization.max_weight == 0.05
+
+    payload["portfolio_optimization"]["max_weight"] = 0.049
+    with pytest.raises(ValidationError, match="cannot reach 100% with the 20"):
+        Settings.model_validate(payload)

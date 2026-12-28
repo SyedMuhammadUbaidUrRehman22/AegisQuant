@@ -11,17 +11,16 @@ from sqlalchemy import Engine, select
 
 from config.settings import MonteCarloSettings
 from data_pipeline.ingestion.calendars import SessionCalendar
-from data_pipeline.schema.hashing import sha256_bytes
 from data_pipeline.schema.tables import instruments
 from feature_engineering.persistence import FeatureRepository
-from monte_carlo.artifacts import ConfigValue, ScenarioRecord
+from monte_carlo.artifacts import ScenarioRecord
 from monte_carlo.calibration import (
     DEFAULT_MAX_LABEL_DRIFT,
     DEFAULT_MIN_STATE_SESSIONS,
-    RegimeCalibration,
-    calibrate_regimes,
-    estimate_market_parameters,
-    read_return_panel,
+    CalibratedMarket,
+    DriftPolicy,
+    RegimeSource,
+    calibrate_market,
 )
 from monte_carlo.contracts import (
     MarketParameters,
@@ -107,6 +106,48 @@ def check_simulation(
     )
 
 
+def read_calibration(
+    engine: Engine,
+    *,
+    as_of: datetime,
+    symbols: Sequence[str],
+    lookback_sessions: int,
+    drift: DriftPolicy,
+    regime_conditioning: bool,
+    regime_config: WalkForwardConfig,
+    regime_symbol: str,
+    calendar: SessionCalendar | None,
+    min_state_sessions: float = DEFAULT_MIN_STATE_SESSIONS,
+    max_label_drift: float = DEFAULT_MAX_LABEL_DRIFT,
+) -> CalibratedMarket:
+    """``calibrate_market`` on stored features and, if requested, stored regimes.
+
+    Scenarios and portfolios may choose ``drift`` and ``regime_conditioning`` differently, so these
+    are arguments and not settings.
+    """
+
+    ids = resolve_instruments(engine, symbols)
+    regimes = None
+    if regime_conditioning:
+        regime_id = resolve_instruments(engine, (regime_symbol,))[regime_symbol]
+        regimes = RegimeSource(
+            RegimeRepository(engine),
+            model_family(regime_config, regime_id),
+            regime_symbol,
+            min_state_sessions,
+            max_label_drift,
+        )
+    return calibrate_market(
+        FeatureRepository(engine),
+        tuple(ids.values()),
+        as_of=as_of,
+        lookback_sessions=lookback_sessions,
+        drift=drift,
+        calendar=calendar,
+        regimes=regimes,
+    )
+
+
 def run_scenarios(
     engine: Engine,
     *,
@@ -121,50 +162,23 @@ def run_scenarios(
     """Run the configured simulation as of ``as_of``.
 
     With regime conditioning on, ``regime_symbol``'s stored Stage 3 states drive the simulation.
-    If they are unusable the run falls back to regime-free parameters and records why. The reason
-    is also part of ``input_hash``, so repeating the run once regimes exist is a new run instead of
-    a conflict with the stored one.
+    If they are unusable the run falls back to regime-free parameters and records why.
     """
 
-    ids = resolve_instruments(engine, settings.instruments)
-    panel = read_return_panel(
-        FeatureRepository(engine),
-        tuple(ids.values()),
+    calibrated = read_calibration(
+        engine,
         as_of=as_of,
+        symbols=settings.instruments,
         lookback_sessions=settings.lookback_sessions,
+        drift=settings.drift_policy,
+        regime_conditioning=settings.regime_conditioning,
+        regime_config=regime_config,
+        regime_symbol=regime_symbol,
         calendar=calendar,
+        min_state_sessions=min_state_sessions,
+        max_label_drift=max_label_drift,
     )
-    calibration: dict[str, ConfigValue] = {
-        "lookback_sessions": settings.lookback_sessions,
-        "drift_policy": settings.drift_policy,
-        "regime_conditioning": settings.regime_conditioning,
-    }
-    parameters: MarketParameters | RegimeParameters | None = None
-    fallback: str | None = None
-    source = "regime-free"
-    if settings.regime_conditioning:
-        regime_id = resolve_instruments(engine, (regime_symbol,))[regime_symbol]
-        family = model_family(regime_config, regime_id)
-        calibration |= {
-            "regime_instrument": regime_symbol,
-            "regime_config_hash": family.config_hash,
-            "min_state_sessions": min_state_sessions,
-            "max_label_drift": max_label_drift,
-        }
-        regimes = calibrate_regimes(
-            RegimeRepository(engine),
-            family,
-            panel,
-            drift=settings.drift_policy,
-            min_state_sessions=min_state_sessions,
-            max_label_drift=max_label_drift,
-        )
-        if isinstance(regimes, RegimeCalibration):
-            parameters, source = regimes.parameters, regimes.serving_model_key
-        else:
-            fallback = source = f"{regimes.reason}: {regimes.detail}"
-    if parameters is None:
-        parameters = estimate_market_parameters(panel, drift=settings.drift_policy).parameters
+    parameters = calibrated.parameters
     simulation = SimulationConfig(
         n_paths=settings.n_paths,
         n_steps=settings.n_steps,
@@ -182,10 +196,10 @@ def run_scenarios(
             simulator_version=SIMULATOR_VERSION,
             parameters=parameters,
             simulation=simulation,
-            calibration_config=calibration,
-            input_hash=sha256_bytes(f"{panel.data_hash}\n{source}".encode()),
-            as_of=panel.sessions[-1],
-            fallback_reason=fallback,
+            calibration_config=calibrated.config,
+            input_hash=calibrated.input_hash,
+            as_of=calibrated.panel.sessions[-1],
+            fallback_reason=calibrated.fallback_reason,
         ),
         scenarios,
         settings.output_dir if settings.store_paths else None,

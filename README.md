@@ -131,7 +131,8 @@ Alembic migrations are under `infra/migrations/`. Stage 1 creates instrument met
 mappings, ingestion audit records, canonical OHLCV, corporate actions, and the TimescaleDB
 hypertable. Stage 2 adds the versioned `feature_values` table. Stage 3 adds
 `regime_models` and `regime_history`. Stage 4 adds `forecast_models` and `forecasts`.
-Stage 5 adds `scenario_runs` and `scenario_summaries`.
+Stage 5 adds `scenario_runs` and `scenario_summaries`. Stage 6 adds `portfolio_runs` and
+`portfolio_weights`.
 
 With a database running, either set `AEGISQUANT_DATABASE_URL` to a full SQLAlchemy URL or export the
 individual database variables, then run:

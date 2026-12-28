@@ -12,15 +12,17 @@ from config.settings import get_settings
 from data_pipeline.schema.tables import metadata
 from feature_engineering import tables as feature_tables
 from monte_carlo import tables as scenario_tables
+from portfolio_optimization import tables as portfolio_tables
 from regime_detection import tables as regime_tables
 from representation_learning import tables as forecast_tables
 
-_ = (feature_tables, regime_tables, forecast_tables, scenario_tables)
+_ = (feature_tables, regime_tables, forecast_tables, scenario_tables, portfolio_tables)
 
 alembic_config = context.config
 
 if alembic_config.config_file_name is not None:
-    fileConfig(alembic_config.config_file_name)
+    # By default this would silence every logger that already exists in the process.
+    fileConfig(alembic_config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = metadata
 

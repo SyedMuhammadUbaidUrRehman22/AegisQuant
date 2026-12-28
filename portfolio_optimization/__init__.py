@@ -1,1 +1,1 @@
-"""Portfolio optimization package reserved for Stage 6."""
+"""Stage 6 convex portfolio optimization."""

@@ -205,6 +205,21 @@ class MonteCarloSettings(BaseModel):
         return self
 
 
+class PortfolioOptimizationSettings(BaseModel):
+    """Validated settings for Stage 6; instruments and lookback come from ``monte_carlo``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    expected_returns: Literal["equal_weight", "historical", "zero"]
+    regime_effect: Literal["covariance", "risk_aversion", "both", "none"]
+    stressed_risk_multiplier: float = Field(ge=1, le=100)
+    risk_aversion: float = Field(gt=0, le=1000)
+    max_weight: float = Field(gt=0, le=1)
+    # Above 1% per side, a percentage was almost certainly typed instead of a decimal.
+    cost_per_side: float = Field(ge=0, le=0.01)
+    holding_sessions: int = Field(ge=1, le=252)
+
+
 class Settings(BaseModel):
     """Complete validated application settings."""
 
@@ -216,6 +231,17 @@ class Settings(BaseModel):
     regime_detection: RegimeDetectionSettings
     representation_learning: RepresentationLearningSettings
     monte_carlo: MonteCarloSettings
+    portfolio_optimization: PortfolioOptimizationSettings
+
+    @model_validator(mode="after")
+    def _weights_can_reach_one(self) -> Settings:
+        limit, count = self.portfolio_optimization.max_weight, len(self.monte_carlo.instruments)
+        if limit * count < 1 - 1e-12:
+            raise ValueError(
+                f"portfolio_optimization.max_weight {limit:g} cannot reach 100% with the "
+                f"{count} monte_carlo.instruments"
+            )
+        return self
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

@@ -12,12 +12,18 @@ import numpy as np
 import pytest
 
 from data_pipeline.ingestion.calendars import SessionCalendar
+from data_pipeline.schema.hashing import sha256_bytes
+from monte_carlo.artifacts import parameters_json
 from monte_carlo.calibration import (
     RETURN_FEATURE,
+    CalibratedMarket,
+    DriftPolicy,
     RegimeCalibration,
+    RegimeSource,
     RegimeUnavailable,
     ReturnPanel,
     build_return_panel,
+    calibrate_market,
     calibrate_regimes,
     estimate_market_parameters,
     estimate_regime_parameters,
@@ -484,6 +490,90 @@ def test_malformed_regime_history_raises() -> None:
         estimate_regime_parameters(panel, rows, [])
     with pytest.raises(ValueError, match="min_state_sessions"):
         estimate_regime_parameters(panel, rows, [model], min_state_sessions=0)
+
+
+# --- Shared risk estimate ------------------------------------------------------------------------
+
+
+class _Features:
+    """Serves every row whatever the cutoff, so that only the calibration can hide later ones."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+
+    def read_as_of(self, as_of: datetime) -> list[dict[str, Any]]:
+        return self.rows
+
+
+def _shared(
+    panel: ReturnPanel, regimes: RegimeSource | None, drift: DriftPolicy = "zero"
+) -> CalibratedMarket:
+    return calibrate_market(
+        _Features(_rows(panel.values)),
+        panel.instrument_ids,
+        as_of=panel.as_of,
+        lookback_sessions=len(panel.sessions),
+        drift=drift,
+        calendar=None,
+        regimes=regimes,
+    )
+
+
+@pytest.mark.parametrize("drift", ["zero", "historical"])
+def test_shared_estimate_without_regimes(drift: DriftPolicy) -> None:
+    panel, _ = _regime_data()
+    shared = _shared(panel, None, drift)
+    direct = estimate_market_parameters(panel, drift=drift).parameters
+    assert parameters_json(shared.parameters) == parameters_json(direct)
+    assert shared.regimes is None and shared.fallback_reason is None
+    assert shared.config == {
+        "lookback_sessions": 400,
+        "drift_policy": drift,
+        "regime_conditioning": False,
+    }
+    assert shared.input_hash == sha256_bytes(f"{panel.data_hash}\nregime-free".encode())
+
+
+@pytest.mark.parametrize("drift", ["zero", "historical"])
+def test_shared_estimate_with_regimes(drift: DriftPolicy) -> None:
+    panel, probabilities = _regime_data()
+    model = _model()
+    reader = _Reader(_probability_rows(probabilities, [model]), [model])
+    shared = _shared(panel, RegimeSource(reader, FAMILY, "SPY"), drift)
+    direct = _calibrated(calibrate_regimes(reader, FAMILY, panel, drift=drift)).parameters
+    assert parameters_json(shared.parameters) == parameters_json(direct)
+    assert shared.fallback_reason is None
+    assert shared.config == {
+        "lookback_sessions": 400,
+        "drift_policy": drift,
+        "regime_conditioning": True,
+        "regime_instrument": "SPY",
+        "regime_config_hash": FAMILY.config_hash,
+        "min_state_sessions": 63.0,
+        "max_label_drift": 1.0,
+    }
+    assert shared.input_hash == sha256_bytes(f"{panel.data_hash}\n{model.model_key}".encode())
+
+
+def test_unusable_regimes_say_why_and_how_old_they_are() -> None:
+    panel, probabilities = _regime_data()
+    old, new = _model("old", means=CALM_FIRST + 0.05), _model("new", trained_through=_stamp(150))
+    rows = _probability_rows(probabilities, [old, new])
+    for selected, limits, reason, latest in (
+        ([], {}, "no_history", None),
+        (rows[: 2 * 390], {}, "stale", _stamp(389)),
+        (rows, {"min_state_sessions": 300.0}, "thin_state", _stamp(399)),
+        (rows, {"max_label_drift": 0.01}, "inconsistent_labels", _stamp(399)),
+    ):
+        reader = _Reader(selected, [old, new])
+        shared = _shared(panel, RegimeSource(reader, FAMILY, "SPY", **limits))
+        assert isinstance(shared.regimes, RegimeUnavailable)
+        assert shared.fallback_reason == f"{reason}: {shared.regimes.detail}"
+        assert shared.regimes.latest_probability == latest
+        assert shared.regimes.trained_through == (None if latest is None else new.trained_through)
+        assert shared.parameters is shared.market.parameters
+        expected = sha256_bytes(f"{panel.data_hash}\n{shared.fallback_reason}".encode())
+        assert shared.input_hash == expected
 
 
 # --- Horizon covariance --------------------------------------------------------------------------

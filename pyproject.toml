@@ -10,6 +10,8 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic==1.19.1",
+    "clarabel==0.11.1",
+    "cvxpy-base==1.9.4",
     "exchange-calendars==4.13.2",
     "fastapi==0.141.1",
     "numpy==2.5.2",
@@ -78,6 +80,8 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 pretty = true
+# CVXPY has types for most of its code, but not for Problem.solve.
+untyped_calls_exclude = ["cvxpy"]
 packages = [
     "backtesting",
     "config",
@@ -96,6 +100,11 @@ packages = [
 [[tool.mypy.overrides]]
 module = ["exchange_calendars", "yfinance"]
 ignore_missing_imports = true
+
+# CVXPY offers its functions through imports that strict mode treats as private.
+[[tool.mypy.overrides]]
+module = ["cvxpy", "cvxpy.*"]
+implicit_reexport = true
 
 # torch is the optional "ml" extra, so type checking must also pass where it is not installed.
 [[tool.mypy.overrides]]
