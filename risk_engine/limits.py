@@ -27,6 +27,7 @@ def judge(
     held: Sequence[RiskMeasure],
     switch: KillSwitch,
     regimes: RegimeStatus,
+    data_changed: bool,
     settings: RiskEngineSettings,
     refit_interval_sessions: int,
 ) -> RiskDecision:
@@ -35,6 +36,7 @@ def judge(
     ``proposed`` measures these weights and ``held`` the current holdings; it is empty before the
     first purchase. ``switch`` is the kill switch after the same close. ``regimes`` says how regimes
     entered the portfolio, whose model is refitted every ``refit_interval_sessions``.
+    ``data_changed`` says whether the data behind the portfolio changed after it was stored.
     """
 
     total = math.fsum(weights.values())
@@ -60,9 +62,10 @@ def judge(
         share = math.fsum(weights.get(symbol, 0.0) for symbol in group.instruments)
         checks.append(_weight_check("group_weight", name, share, group.max_weight))
     checks += [
-        _switch_check(switch, settings),
+        check_kill_switch(switch, settings),
         _signal_check(regimes, settings.max_signal_age_sessions),
         _model_check(regimes, refit_interval_sessions, settings.max_missed_refits),
+        _data_check(data_changed),
     ]
     return RiskDecision(tuple(proposed), tuple(held), tuple(checks))
 
@@ -87,7 +90,7 @@ def _weight_check(rule: Rule, subject: str, weight: float, limit: float) -> Limi
     return _check(rule, weight, limit, reason, subject=subject)
 
 
-def _switch_check(switch: KillSwitch, settings: RiskEngineSettings) -> LimitCheck:
+def check_kill_switch(switch: KillSwitch, settings: RiskEngineSettings) -> LimitCheck:
     """A trip is a breach until it is reset, whatever the drawdown is by now."""
 
     result: Result = "passed"
@@ -131,3 +134,12 @@ def _model_check(regimes: RegimeStatus, refit_interval_sessions: int, limit: int
     return _check(
         "regime_model", missed, limit, reason, otherwise="warning" if missed else "passed"
     )
+
+
+def _data_check(changed: bool) -> LimitCheck:
+    """``measured`` is 1 if the data changed and 0 if not, so the limit is 0."""
+
+    reason = "the data are those that the portfolio was made from"
+    if changed:
+        reason = "the data changed after the portfolio was stored"
+    return _check("input_data", float(changed), 0.0, reason)

@@ -21,13 +21,17 @@ Any breach is a veto, with one exception: a portfolio above the VaR limit is acc
 its CVaR are both below those of the current holdings. Otherwise a veto in a crash would keep the
 riskier portfolio.
 
+Changed data. If the returns or regimes behind a portfolio changed after it was stored, it is vetoed
+whatever its risk is, because its weights were made for other data.
+
 Veto. The current holdings stay, and the next portfolio starts from them. A decision is final:
 nothing that happens later accepts a vetoed portfolio.
 
 Kill switch. It trips at the first close at which the drawdown of the holdings is above its limit.
 From then on every portfolio is vetoed until a person resets it, even a safer one or one of another
 strategy. Nothing is sold. Drawdown is counted daily and after costs, from the highest value since
-the first purchase or the last reset.
+the first purchase or the last reset. If several strategies have tripped, each trip needs its own
+reset.
 
 Timing. A portfolio decided at the close of session ``d`` is judged with data up to that close and
 traded at the close of ``d + 1``, as in Stage 6. A switch that trips at the close of ``d + 1``
@@ -49,6 +53,7 @@ Rule = Literal[
     "kill_switch",
     "regime_signal",
     "regime_model",
+    "input_data",
 ]
 Result = Literal["passed", "warning", "breached"]
 Outcome = Literal["accepted", "accepted_reducing_risk", "vetoed"]

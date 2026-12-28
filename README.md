@@ -256,12 +256,15 @@ simple moving average of recent risk; see the
 ## Stage 7 risk engine
 
 ```bash
+python -m risk_engine monitor --as-of 2026-09-04T21:00:00Z
 python -m risk_engine check --as-of 2026-09-04T21:00:00Z
+python -m risk_engine reset --as-of 2026-09-04T21:00:00Z --person "A. Person" --reason "Reviewed"
 ```
 
-This judges the portfolio that Stage 6 stored for that date by its own limits, and stores and logs
-the decision. A vetoed portfolio is never bought. After a loss of more than 15% from the peak, a
-kill switch blocks every new portfolio until a person resets it. Stage 7 is still being built; see
+`check` judges the portfolio that Stage 6 stored for that date by its own limits, and stores and
+logs the decision. A vetoed portfolio is never bought. `monitor` runs daily and follows what is
+held. After a loss of more than 15% from the peak, a kill switch blocks every new portfolio until a
+person ends the block with `reset`. The evaluation of Stage 7 is still missing; see
 [`risk_engine/README.md`](risk_engine/README.md).
 
 ## Quality checks

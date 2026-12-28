@@ -1,8 +1,8 @@
 # Stage 7 Risk Decision and Kill Switch Contract
 
-Schema revision: `20261228_09` (revises `20261228_08`). Table metadata: `risk_engine/tables.py`.
-Identities: `risk_engine/artifacts.py`. Writer and point-in-time reader:
-`risk_engine/persistence.py`.
+Schema revisions: `20261228_09` (revises `20261228_08`) creates the tables, and `20261228_10` adds
+the rule `input_data`. Table metadata: `risk_engine/tables.py`. Identities:
+`risk_engine/artifacts.py`. Writer and point-in-time reader: `risk_engine/persistence.py`.
 
 Stage 7 stores one decision per Stage 6 portfolio, accepted or vetoed, with the risk it measured and
 every rule it checked. It also stores each trip of a kill switch and each reset. Rows are only
@@ -33,7 +33,7 @@ recomputes the key and the outcome, so an edited row raises.
 | --- | --- | --- | --- |
 | `portfolio_key` | `VARCHAR(64)` | no | The judged portfolio. As the primary key, it allows one decision only. |
 | `decision_key` | `VARCHAR(64)` | no | Identity described above. |
-| `engine_version` | `INTEGER` | no | Positive; raise it when a change to the code changes a decision or a trip. |
+| `engine_version` | `INTEGER` | no | Positive; raise it when a change to the code changes a decision or a trip. Version 2 added the rule `input_data`. Decisions of version 1 lack it and are refused on reading. |
 | `settings` | `JSON` | no | Everything configured that the decision depends on: the `risk_engine` section, the `refit_interval_sessions` of the regime model and the `simulation` behind the Monte Carlo figures. `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
 | `outcome` | `VARCHAR(32)` | no | `accepted`, `accepted_reducing_risk` (the VaR is above its limit, but VaR and CVaR are both below those of the current holdings) or `vetoed`. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time (`now()`). |
@@ -73,10 +73,10 @@ A decision is made for the close in the portfolio's `as_of`, which is stored in 
 | --- | --- | --- | --- |
 | `portfolio_key` | `VARCHAR(64)` | no | The decision. |
 | `position` | `INTEGER` | no | Order of the checks, from 0. |
-| `rule` | `VARCHAR(32)` | no | `value_at_risk`, `instrument_weight`, `group_weight`, `kill_switch`, `regime_signal` or `regime_model`. Every decision has each rule at least once. |
+| `rule` | `VARCHAR(32)` | no | `value_at_risk`, `instrument_weight`, `group_weight`, `kill_switch`, `regime_signal`, `regime_model` or `input_data`. Every decision has each rule at least once. |
 | `subject` | `TEXT` | yes | The ETF or group that was measured; null for the whole portfolio. For `instrument_weight` it is the largest position. |
 | `result` | `VARCHAR(16)` | no | `passed`, `warning` or `breached`. |
-| `measured` | `DOUBLE PRECISION` | yes | The measured value: a loss, a share, a drawdown, sessions or missed refits. Null if regimes are switched off or have no history. |
+| `measured` | `DOUBLE PRECISION` | yes | The measured value: a loss, a share, a drawdown, sessions or missed refits. For `input_data` it is 1 if the data changed after the portfolio was stored, and 0 if not. Null if regimes are switched off or have no history. |
 | `limit_value` | `DOUBLE PRECISION` | no | The largest value still allowed. (`limit` is a reserved word in SQL.) |
 | `reason` | `TEXT` | no | The finding in words, as in the log. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time. |
@@ -141,16 +141,19 @@ ORDER BY position;
 
 ## Writes
 
-`python -m risk_engine check` is what writes decisions and trips:
+`python -m risk_engine check` writes decisions, `reset` writes resets, and both `check` and
+`monitor` write trips:
 
 - **What is held** follows from the strategy's accepted portfolios. Each counts as traded in full at
   the close after its `as_of`, and then moves with prices. A trade costs `cost_per_side` for each
   sale and purchase, but the first purchase is free, as in Stage 6's evaluation.
 - **Drawdown** is computed again for every session since the first purchase or the last reset, so a
-  trip is found even if nothing ran on that day. It is stored before the portfolio is judged.
-- **The data** must be those behind the portfolio's `input_hash`. Otherwise the command stops with
-  an error and stores no decision. Regimes that arrived later are no change for a portfolio that had
-  to do without them.
+  trip is found even if nothing ran on that day. `check` stores it before it judges the portfolio.
+- **The data** must be those behind the portfolio's `input_hash`. Otherwise the portfolio is vetoed,
+  and its risk is measured with the present data. Regimes that arrived later are no change for a
+  portfolio that had to do without them.
+- **A reset** can end the trip of any strategy, also of one that is no longer configured. Its
+  `session` is the last close whose returns are known, so no loss is skipped unseen.
 
 The rules of the repository:
 
@@ -171,8 +174,8 @@ The rules of the repository:
 - `latest_event(family_key, as_of)` returns what last happened to a strategy's switch, as known at
   the close `as_of`. A reset means that drawdown is counted from its `session`. `None` means that
   the switch has never tripped. Later events are never returned.
-- `open_trip(as_of)` returns the latest trip of any strategy that was not reset by `as_of`, or
-  `None`. While there is one, every portfolio of every strategy is vetoed.
+- `open_trips(as_of)` returns the trips of all strategies that were not reset by `as_of`, oldest
+  first. While there is one, every portfolio of every strategy is vetoed.
 
 ## Known limits
 
@@ -182,9 +185,13 @@ The rules of the repository:
   switch stays tripped, so both block. A deleted trip that was not reset is not noticed on reading.
 - **Drawdown is counted per strategy.** Changing a setting of Stage 6 makes another strategy, which
   holds nothing and starts without a drawdown. Only a trip that was already found blocks it too.
-- **Changed data can block a strategy for good.** If a return changes between storing a portfolio
-  and judging it, that portfolio can never be judged, and Stage 6 waits for the decision. Yahoo
-  restates past prices at every dividend, so run both commands before the next ingestion.
+- **Today's limit and prices reach back.** Drawdown is computed again from the first purchase or the
+  last reset. After lowering `max_drawdown` or correcting a price, a past loss can trip the switch.
+- **Changed data cost a portfolio.** If a return changes between storing a portfolio and judging it,
+  the portfolio is vetoed, however small the change is. Yahoo restates past prices at every
+  dividend, so judge each portfolio before the next ingestion.
+- **Nobody is called.** A trip is stored, logged and shown by the exit code of `monitor`. Nothing
+  sends a message.
 
 ## Configuration
 

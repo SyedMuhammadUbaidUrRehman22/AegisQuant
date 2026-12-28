@@ -14,4 +14,4 @@ def test_kill_switch_reads_reject_a_close_without_a_time_zone() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         RiskRepository(engine).latest_event("a" * 64, datetime(2026, 12, 4))
     with pytest.raises(ValueError, match="timezone-aware"):
-        RiskRepository(engine).open_trip(datetime(2026, 12, 4))
+        RiskRepository(engine).open_trips(datetime(2026, 12, 4))

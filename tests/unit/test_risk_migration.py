@@ -1,4 +1,4 @@
-"""Render the Stage 7 migration offline without claiming online PostgreSQL execution."""
+"""Render the Stage 7 migrations offline without claiming online PostgreSQL execution."""
 
 import re
 from io import StringIO
@@ -29,8 +29,8 @@ def migration(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     )
     scripts = []
     for move, revisions in (
-        (command.upgrade, "20261228_08:20261228_09"),
-        (command.downgrade, "20261228_09:20261228_08"),
+        (command.upgrade, "20261228_08:20261228_10"),
+        (command.downgrade, "20261228_10:20261228_08"),
     ):
         output = StringIO()
         move(Config("alembic.ini", output_buffer=output), revisions, sql=True)
@@ -52,8 +52,24 @@ def test_migration_creates_the_tables_the_code_uses(
     dialect = postgresql.dialect()  # type: ignore[no-untyped-call]
     created = re.search(rf"CREATE TABLE {table.name} \(.*?\n\)", upgrade, re.DOTALL)
     assert created is not None
-    assert _lines(created[0]) == _lines(str(CreateTable(table).compile(dialect=dialect)))
+    statement = created[0]
+    # Revision 10 replaces a constraint, and the code has the new one.
+    for name, condition in re.findall(
+        rf"ALTER TABLE {table.name} ADD CONSTRAINT (\w+) (CHECK .*);", upgrade
+    ):
+        statement, replaced = re.subn(
+            rf"CONSTRAINT {name} CHECK .*", f"CONSTRAINT {name} {condition}", statement
+        )
+        assert replaced == 1
+    assert _lines(statement) == _lines(str(CreateTable(table).compile(dialect=dialect)))
     assert not table.indexes
+
+
+def test_downgrade_keeps_stored_decisions_and_the_old_rules(migration: tuple[str, str]) -> None:
+    upgrade, downgrade = migration
+    created = re.search(r"CONSTRAINT ck_risk_checks_rule_known (CHECK .*),", upgrade)
+    assert created is not None and "input_data" not in created[1]
+    assert f"ADD CONSTRAINT ck_risk_checks_rule_known {created[1]} NOT VALID;" in downgrade
 
 
 def test_downgrade_drops_tables_before_those_they_refer_to(migration: tuple[str, str]) -> None:

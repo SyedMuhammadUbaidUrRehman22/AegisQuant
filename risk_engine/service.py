@@ -1,4 +1,4 @@
-"""Judge a stored Stage 6 portfolio, and follow what the strategy holds for the kill switch."""
+"""Judge a stored Stage 6 portfolio, follow what the strategy holds, and reset the kill switch."""
 
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ from portfolio_optimization.estimates import simple_covariance
 from portfolio_optimization.persistence import PortfolioRepository
 from portfolio_optimization.service import Strategy, accepted_portfolios, current_holdings
 from risk_engine.artifacts import DecisionRecord, ResetRecord, TripRecord
-from risk_engine.contracts import RiskMeasure
+from risk_engine.contracts import LimitCheck, RiskMeasure
 from risk_engine.kill_switch import KillSwitch
-from risk_engine.limits import judge
+from risk_engine.limits import check_kill_switch, judge
 from risk_engine.metrics import (
     historical_measure,
     monte_carlo_measure,
@@ -46,7 +46,8 @@ from risk_engine.metrics import (
 )
 from risk_engine.persistence import RiskRepository
 
-ENGINE_VERSION = 1
+# 2: every decision also checks that the data did not change.
+ENGINE_VERSION = 2
 logger = logging.getLogger(__name__)
 
 
@@ -61,6 +62,22 @@ class RiskCheck:
     portfolio: PortfolioRecord
     record: DecisionRecord
     created: bool
+
+
+@dataclass(frozen=True, eq=False)
+class Holdings:
+    """What the strategy ``family_key`` holds at the close ``as_of``, and how far it has fallen.
+
+    ``weights`` is None before the first purchase. ``open_trips`` are the trips of all strategies
+    that were not reset, oldest first. While there is one, ``switch`` counts as tripped, but its
+    drawdown is always the strategy's own.
+    """
+
+    family_key: str
+    as_of: datetime
+    weights: FloatArray | None
+    switch: KillSwitch
+    open_trips: tuple[TripRecord, ...]
 
 
 def require_accepted(engine: Engine, portfolio_key: str) -> None:
@@ -91,9 +108,8 @@ def check_portfolio(
     The decision is stored, and each breach and warning is logged. It is final: a portfolio that was
     already judged keeps the decision it has. ``simulation`` must cover the holding period.
 
-    Raises ``ValueError`` if no portfolio is stored for that session, if an earlier one has not been
-    judged, or if the data changed after the portfolio was stored. It then stays without a decision
-    and must not be executed.
+    Raises ``ValueError`` if no portfolio is stored for that session, or if an earlier one has not
+    been judged.
     """
 
     calibrated = strategy.calibrate(engine, as_of)
@@ -122,8 +138,13 @@ def _judge(
     settings: RiskEngineSettings,
     simulation: SimulationConfig,
 ) -> DecisionRecord:
-    held, switch = follow_holdings(engine, strategy, calibrated, settings)
-    parameters = _optimized_risk(calibrated, portfolio)
+    holdings = follow_holdings(engine, strategy, calibrated, settings)
+    # The risk estimate that the portfolio was optimized with, unless the data changed.
+    parameters = (
+        calibrated.parameters
+        if portfolio.regimes.risk_estimate == "regime"
+        else calibrated.market.parameters
+    )
     scenarios = (
         simulate_gbm(parameters, simulation)
         if isinstance(parameters, MarketParameters)
@@ -138,9 +159,10 @@ def _judge(
     decision = judge(
         dict(zip(strategy.symbols, proposed.tolist(), strict=True)),
         proposed=measure(proposed),
-        held=() if held is None else measure(held),
-        switch=switch,
+        held=() if holdings.weights is None else measure(holdings.weights),
+        switch=holdings.switch,
         regimes=portfolio.regimes,
+        data_changed=_data_changed(calibrated, portfolio),
         settings=settings,
         refit_interval_sessions=refit_interval,
     )
@@ -152,16 +174,65 @@ def _judge(
     return DecisionRecord(portfolio.portfolio_key, ENGINE_VERSION, configured, decision)
 
 
+def monitor_holdings(
+    engine: Engine, strategy: Strategy, *, as_of: datetime, settings: RiskEngineSettings
+) -> Holdings:
+    """Follow the holdings up to the last session completed by ``as_of``.
+
+    A new trip is stored. A deep drawdown is logged, and so is a kill switch that blocks. Raises
+    ``ValueError`` if an earlier portfolio has not been judged.
+    """
+
+    holdings = follow_holdings(engine, strategy, strategy.calibrate(engine, as_of), settings)
+    _log_check(check_kill_switch(holdings.switch, settings))
+    return holdings
+
+
+def reset_kill_switch(
+    engine: Engine,
+    strategy: Strategy,
+    *,
+    as_of: datetime,
+    person: str,
+    reason: str,
+    trip_key: str | None = None,
+) -> ResetRecord:
+    """Store that ``person`` ended the block of an open trip, which can be of any strategy.
+
+    From the last session completed by ``as_of`` on, drawdown is counted anew. ``strategy`` only
+    serves to find that session. Its returns must be complete, so no loss is skipped unseen.
+
+    Raises ``ValueError`` if no trip is open, or if several are and ``trip_key`` names none of them.
+    """
+
+    session = strategy.calibrate(engine, as_of).panel.sessions[-1]
+    risk = RiskRepository(engine)
+    open_trips = risk.open_trips(session)
+    if not open_trips:
+        raise ValueError(f"no trip is open on {_day(session)}, so there is nothing to reset")
+    chosen = [trip for trip in open_trips if trip_key in (None, trip.trip_key)]
+    if len(chosen) != 1:
+        listed = ", ".join(f"{trip.trip_key} of {_day(trip.session)}" for trip in open_trips)
+        raise ValueError(f"name one of the open trips with --trip: {listed}")
+    record = ResetRecord(chosen[0], session, person, reason)
+    risk.save_reset(record)
+    logger.warning(
+        "risk.kill_switch_reset trip=%s session=%s person=%s reason=%s",
+        record.trip.trip_key,
+        _day(session),
+        person,
+        reason,
+    )
+    return record
+
+
 def follow_holdings(
     engine: Engine, strategy: Strategy, calibrated: CalibratedMarket, settings: RiskEngineSettings
-) -> tuple[FloatArray | None, KillSwitch]:
-    """The current holdings, None before the first purchase, and the kill switch at the last close.
+) -> Holdings:
+    """What the strategy holds at the last close of ``calibrated``.
 
     Every session since the first purchase or the last reset is followed again, so a loss is found
     even if nothing ran on that day. A new trip is stored and logged at once.
-
-    The returned switch counts as tripped while the trip of any strategy is open, see
-    ``RiskRepository.open_trip``.
     """
 
     panel, family = calibrated.panel, strategy.family_key(calibrated)
@@ -170,11 +241,11 @@ def follow_holdings(
         PortfolioRepository(engine), family, cutoff, risk.is_accepted
     )
     bought = tuple(newest_first)[::-1]
-    held, switch = None, KillSwitch()
+    weights, switch = None, KillSwitch()
     if bought:
         first = bought[0].as_of
         panel = _reach_back(engine, first, panel, strategy.calendar)
-        held = current_holdings(bought[-1], panel)
+        weights = current_holdings(bought[-1], panel)
         event = risk.latest_event(family, cutoff)
         switch = follow_switch(bought, panel, event, settings.max_drawdown)
         if switch.trip is not None and not isinstance(event, TripRecord):
@@ -190,8 +261,10 @@ def follow_holdings(
                 trip.trip.drawdown,
                 trip.max_drawdown,
             )
-    open_trip = risk.open_trip(cutoff)
-    return held, replace(switch, trip=None if open_trip is None else open_trip.trip)
+    open_trips = risk.open_trips(cutoff)
+    if open_trips:
+        switch = replace(switch, trip=open_trips[-1].trip)
+    return Holdings(family, cutoff, weights, switch, open_trips)
 
 
 def follow_switch(
@@ -266,26 +339,16 @@ def _reach_back(
     )
 
 
-def _optimized_risk(
-    calibrated: CalibratedMarket, portfolio: PortfolioRecord
-) -> MarketParameters | RegimeParameters:
-    """The parameters behind the covariance that ``portfolio`` was optimized with.
+def _data_changed(calibrated: CalibratedMarket, portfolio: PortfolioRecord) -> bool:
+    """Whether ``calibrated`` rests on other data than ``portfolio``.
 
-    Raises if the data changed since. If the portfolio had to do without regimes, those that were
-    computed later are no change.
+    If the portfolio had to do without regimes, those that were computed later are no change.
     """
 
-    status, expected = portfolio.regimes, calibrated.input_hash
-    if status.fallback_reason is not None:
-        expected = hash_inputs(calibrated.panel.data_hash, status.fallback_reason)
-    if portfolio.input_hash != expected:
-        raise ValueError(
-            f"the data behind the portfolio for {_day(portfolio.as_of)} changed after it was "
-            "stored, so it cannot be judged and must not be executed"
-        )
-    if status.risk_estimate == "regime":
-        return calibrated.parameters
-    return calibrated.market.parameters
+    reason, expected = portfolio.regimes.fallback_reason, calibrated.input_hash
+    if reason is not None:
+        expected = hash_inputs(calibrated.panel.data_hash, reason)
+    return portfolio.input_hash != expected
 
 
 def _measures(
@@ -323,16 +386,20 @@ def _log(record: DecisionRecord) -> None:
     level = logging.INFO if decision.outcome == "accepted" else logging.WARNING
     logger.log(level, "risk.%s portfolio=%s", decision.outcome, record.portfolio_key)
     for check in decision.checks:
-        if check.result != "passed":
-            logger.warning(
-                "risk.%s rule=%s subject=%s measured=%s limit=%s reason=%s",
-                check.result,
-                check.rule,
-                check.subject,
-                check.measured,
-                check.limit,
-                check.reason,
-            )
+        _log_check(check)
+
+
+def _log_check(check: LimitCheck) -> None:
+    if check.result != "passed":
+        logger.warning(
+            "risk.%s rule=%s subject=%s measured=%s limit=%s reason=%s",
+            check.result,
+            check.rule,
+            check.subject,
+            check.measured,
+            check.limit,
+            check.reason,
+        )
 
 
 def _day(stamp: datetime) -> str:

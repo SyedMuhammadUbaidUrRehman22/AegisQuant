@@ -31,6 +31,7 @@ def _judge(
     held: float | None = None,
     switch: KillSwitch | None = None,
     regimes: RegimeStatus = CURRENT,
+    data_changed: bool = False,
 ) -> RiskDecision:
     """Judge a portfolio that is fine unless told otherwise; ``held`` is the VaR of the holdings."""
 
@@ -40,6 +41,7 @@ def _judge(
         held=[] if held is None else [_measure(held)],
         switch=switch or KillSwitch(),
         regimes=regimes,
+        data_changed=data_changed,
         settings=SETTINGS,
         refit_interval_sessions=63,
     )
@@ -73,6 +75,7 @@ def test_equal_weight_passes_every_rule() -> None:
         ("kill_switch", None, "passed"),
         ("regime_signal", None, "passed"),
         ("regime_model", None, "passed"),
+        ("input_data", None, "passed"),
     ]
     shares = [_find(decision, "group_weight", name).measured for name in SETTINGS.groups]
     assert shares == pytest.approx([0.60, 0.25, 0.15])
@@ -129,6 +132,14 @@ def test_a_tripped_switch_blocks_even_a_much_safer_portfolio() -> None:
     decision = _judge(var=0.001, held=0.05, switch=TRIPPED)
     assert decision.reduces_risk
     assert [check.rule for check in decision.breaches] == ["kill_switch"]
+    assert decision.outcome == "vetoed"
+
+
+def test_changed_data_veto_even_a_much_safer_portfolio() -> None:
+    decision = _judge(var=0.001, held=0.05, data_changed=True)
+    assert decision.reduces_risk
+    (breach,) = decision.breaches
+    assert (breach.rule, breach.measured, breach.limit) == ("input_data", 1, 0)
     assert decision.outcome == "vetoed"
 
 
@@ -195,7 +206,7 @@ def test_a_var_above_the_limit_is_accepted_only_if_it_lowers_risk(
 def test_reasons_tell_a_person_what_was_found() -> None:
     weights = {"SPY": 0.5, "QQQ": 0.4, "TLT": 0.1}
     regimes = RegimeStatus("stale: no run since 2020-02-20", 12, 139)
-    decision = _judge(weights, var=0.0312, switch=TRIPPED, regimes=regimes)
+    decision = _judge(weights, var=0.0312, switch=TRIPPED, regimes=regimes, data_changed=True)
     assert [check.reason for check in decision.breaches] == [
         "one-day VaR at 99% is 3.12%, limit 2.50%",
         "SPY holds 50.00%, limit 25.00%",
@@ -203,6 +214,7 @@ def test_reasons_tell_a_person_what_was_found() -> None:
         "tripped on 2020-03-09 at a drawdown of 15.40% and not reset since",
         "sessions since the latest regime probability: 12, limit 5; stale: no run since 2020-02-20",
         "missed refits of the regime model: 2, limit 1; it is 139 sessions old",
+        "the data changed after the portfolio was stored",
     ]
     warning = _find(_judge(switch=KillSwitch(0.88)), "kill_switch")
     assert warning.reason == "drawdown is 12.00%, limit 15.00%, warning at 10.00%"

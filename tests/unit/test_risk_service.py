@@ -22,7 +22,7 @@ from portfolio_optimization.evaluation.simulation import simulate
 from risk_engine import cli
 from risk_engine.artifacts import DecisionRecord, ResetRecord, TripRecord
 from risk_engine.kill_switch import KillSwitch, Trip
-from risk_engine.service import RiskCheck, follow_switch, held_returns
+from risk_engine.service import Holdings, RiskCheck, follow_switch, held_returns
 from tests.unit.test_portfolio_artifacts import AS_OF, _problem, _record
 from tests.unit.test_risk_limits import EQUAL, EQUITY, _judge
 
@@ -103,18 +103,20 @@ def test_an_open_trip_stays_and_its_drawdown_goes_on() -> None:
 
 
 def _install(
-    monkeypatch: pytest.MonkeyPatch, outcome: RiskCheck | Exception
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: RiskCheck | Holdings | ResetRecord | Exception,
+    service: str = "check_portfolio",
 ) -> tuple[Mock, Mock, Settings]:
-    """Give the command a holding period of 10 sessions and a fake check without a database."""
+    """Give the command a holding period of 10 sessions and a fake ``service`` with ``outcome``."""
 
     shipped = load_settings("dev", environ={"AEGISQUANT_DATABASE_PASSWORD": "unused"})
     shorter = shipped.portfolio_optimization.model_copy(update={"holding_sessions": 10})
     settings = shipped.model_copy(update={"portfolio_optimization": shorter})
-    engine, check = Mock(), Mock(side_effect=[outcome])
+    engine, called = Mock(), Mock(side_effect=[outcome])
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
     monkeypatch.setattr(cli, "create_engine", lambda *args, **kwargs: engine)
-    monkeypatch.setattr(cli, "check_portfolio", check)
-    return engine, check, settings
+    monkeypatch.setattr(cli, service, called)
+    return engine, called, settings
 
 
 def _check(**changes: Any) -> RiskCheck:
@@ -178,9 +180,99 @@ def test_command_prints_nothing_when_there_is_no_decision(
     assert capsys.readouterr().out == ""
 
 
+def _printed_trip(trip: TripRecord, session: str) -> dict[str, Any]:
+    return {
+        "trip_key": trip.trip_key,
+        "family_key": "b" * 64,
+        "session": session,
+        "drawdown": trip.trip.drawdown,
+    }
+
+
+def test_monitor_shows_what_is_held_and_how_far_it_fell(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    holdings = Holdings("a" * 64, AS_OF, np.full(20, 0.05), KillSwitch(0.88), ())
+    engine, monitor, settings = _install(monkeypatch, holdings, "monitor_holdings")
+    assert cli.main(["monitor", "--as-of", "2026-12-04T16:00:00-05:00"]) == 0
+    strategy = monitor.call_args.args[1]
+    monitor.assert_called_once_with(engine, strategy, as_of=AS_OF, settings=settings.risk_engine)
+    assert strategy.settings == settings.portfolio_optimization
+    engine.dispose.assert_called_once_with()
+    assert json.loads(capsys.readouterr().out) == {
+        "family_key": "a" * 64,
+        "as_of": "2026-12-04T21:00:00+00:00",
+        "weights": dict.fromkeys(settings.monte_carlo.instruments, 0.05),
+        "blocked": False,
+        "drawdown": 0.12,
+        "reason": "drawdown is 12.00%, limit 15.00%, warning at 10.00%",
+        "open_trips": [],
+    }
+
+
+def test_monitor_fails_while_a_trip_of_any_strategy_blocks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    trip = _trip(-3, 0.19)
+    holdings = Holdings("a" * 64, AS_OF, None, KillSwitch(trip=trip.trip), (trip,))
+    _install(monkeypatch, holdings, "monitor_holdings")
+    assert cli.main(["monitor", "--as-of", "2026-12-04T21:00:00Z"]) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["blocked"] is True
+    assert (printed["weights"], printed["drawdown"]) == (None, 0.0)
+    assert printed["reason"] == "tripped on 2026-12-01 at a drawdown of 19.00% and not reset since"
+    assert printed["open_trips"] == [_printed_trip(trip, "2026-12-01T21:00:00+00:00")]
+
+
+@pytest.mark.parametrize("still_open", [(), (_trip(-1, 0.2),)])
+def test_reset_shows_what_was_reset_and_whether_another_trip_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    still_open: tuple[TripRecord, ...],
+) -> None:
+    trip = _trip(-3, 0.19)
+    record = ResetRecord(trip, AS_OF, "A. Person", "Losses reviewed")
+    engine, reset, _ = _install(monkeypatch, record, "reset_kill_switch")
+    repository = Mock()
+    repository.return_value.open_trips.return_value = still_open
+    monkeypatch.setattr(cli, "RiskRepository", repository)
+    given = ["--person", "A. Person", "--reason", "Losses reviewed", "--trip", "0" * 64]
+    assert cli.main(["reset", "--as-of", "2026-12-04T21:00:00Z", *given]) == 0
+    reset.assert_called_once_with(
+        engine,
+        reset.call_args.args[1],
+        as_of=AS_OF,
+        person="A. Person",
+        reason="Losses reviewed",
+        trip_key="0" * 64,
+    )
+    repository.return_value.open_trips.assert_called_once_with(AS_OF)
+    assert json.loads(capsys.readouterr().out) == {
+        "as_of": "2026-12-04T21:00:00+00:00",
+        "reset": _printed_trip(trip, "2026-12-01T21:00:00+00:00"),
+        "person": "A. Person",
+        "reason": "Losses reviewed",
+        "blocked": bool(still_open),
+        "open_trips": [_printed_trip(item, "2026-12-03T21:00:00+00:00") for item in still_open],
+    }
+
+
+NOW = ["--as-of", "2026-12-04T21:00:00Z"]
+
+
 @pytest.mark.parametrize(
     "argv",
-    [[], ["check"], ["check", "--as-of", "yesterday"], ["check", "--as-of", "2026-12-04T21:00:00"]],
+    [
+        [],
+        NOW,
+        ["check"],
+        ["check", "--as-of", "yesterday"],
+        ["check", "--as-of", "2026-12-04T21:00:00"],
+        ["monitor"],
+        ["reset", "--person", "A. Person", "--reason", "Losses reviewed"],
+        ["reset", *NOW, "--reason", "Losses reviewed"],
+        ["reset", *NOW, "--person", "A. Person"],
+    ],
 )
 def test_command_rejects_missing_malformed_or_naive_arguments(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as failure:

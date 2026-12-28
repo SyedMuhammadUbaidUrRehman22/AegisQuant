@@ -28,6 +28,7 @@ CHECKS = (
     LimitCheck("kill_switch", "warning", 0.12, 0.15, "falling"),
     LimitCheck("regime_signal", "warning", 3, 5, "old"),
     LimitCheck("regime_model", "passed", None, 1, "unused"),
+    LimitCheck("input_data", "passed", 0, 0, "same"),
 )
 
 
@@ -87,6 +88,7 @@ def test_keys_are_pinned() -> None:
             ("kill_switch", "warning", "0.12", "0.15", "falling", "null"),
             ("regime_signal", "warning", "3.0", "5.0", "old", "null"),
             ("regime_model", "passed", "null", "1.0", "unused", "null"),
+            ("input_data", "passed", "0.0", "0.0", "same", "null"),
         )
     )
     decision = (

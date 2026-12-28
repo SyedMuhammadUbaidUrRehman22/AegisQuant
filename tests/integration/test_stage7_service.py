@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import date
+from datetime import date, datetime
 from statistics import NormalDist
 from typing import Any
 
@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import Engine, create_engine, select, update
 
 from config import load_settings
+from config.settings import Settings
 from data_pipeline.ingestion.calendars import SessionCalendar
 from feature_engineering.persistence import FeatureRepository
 from feature_engineering.tables import feature_values
@@ -25,6 +26,7 @@ from portfolio_optimization.contracts import FloatArray
 from portfolio_optimization.estimates import simple_covariance
 from portfolio_optimization.service import PortfolioRun, Strategy, run_portfolio
 from portfolio_optimization.tables import portfolio_runs
+from regime_detection.tables import regime_history
 from risk_engine import cli as risk_cli
 from risk_engine.artifacts import ResetRecord
 from risk_engine.contracts import LimitCheck, Method, RiskDecision, RiskMeasure, Rule
@@ -239,8 +241,8 @@ def test_a_tripped_kill_switch_blocks_everything_until_a_person_resets_it(
     assert blocked.outcome == "vetoed" and _broken(blocked) == ["kill_switch"]
     falls = _fall(returns, first.target.weights, 162, 210)
     session = 162 + int(np.argmax(falls > 0.15))
-    trip = risk.open_trip(_bar_end(210))
-    assert trip is not None and trip.session == _bar_end(session) < _bar_end(205)
+    (trip,) = risk.open_trips(_bar_end(210))
+    assert trip.session == _bar_end(session) < _bar_end(205)
     assert trip.trip.drawdown == pytest.approx(falls[session - 162], rel=1e-9)
     assert _rule(blocked, "kill_switch").measured == pytest.approx(falls[-1], rel=1e-9)
     known = tuple(_bar_end(day) for day in range(160, session + 1))
@@ -285,8 +287,8 @@ def test_drawdown_counts_from_the_first_purchase_however_long_ago(clean_engine: 
     assert _decide(clean_engine, strategy, 250).outcome == "accepted"
     last = _decide(clean_engine, strategy, 355)
     assert _broken(last) == ["kill_switch"]
-    trip = RiskRepository(clean_engine).open_trip(_bar_end(355))
-    assert trip is not None and _bar_end(310) < trip.session <= _bar_end(328)
+    (trip,) = RiskRepository(clean_engine).open_trips(_bar_end(355))
+    assert _bar_end(310) < trip.session <= _bar_end(328)
 
 
 def test_portfolios_are_judged_in_order(clean_engine: Engine) -> None:
@@ -356,19 +358,23 @@ def test_risk_is_measured_on_what_the_portfolio_was_made_from(clean_engine: Engi
         _normal_var(calm.target.weights, calm.problem.covariance), rel=1e-9
     )
 
-    # A return that changed by almost nothing is still another basis for a decision.
+    # The regimes behind a portfolio are lost, so its risk can only be measured without them.
+    _materialize(clean_engine, 215)
+    lost = _optimize(clean_engine, strategy, 215).record
+    assert (lost.regimes.risk_estimate, lost.regimes.fallback_reason) == ("regime", None)
+    with clean_engine.begin() as connection:
+        connection.execute(regime_history.delete())
+    decision = _check(clean_engine, strategy, 215).record.decision
+    assert "input_data" in _broken(decision)
+    normal = strategy.calibrate(clean_engine, _bar_end(215)).market.parameters
+    assert _measured(decision.proposed, "parametric").var == pytest.approx(
+        _normal_var(lost.target.weights, simple_covariance(normal, 1)), rel=1e-9
+    )
+
+    # The VaR is above its limit, but the current holdings are riskier.
     _materialize(clean_engine, 216)
     stressed = _optimize(clean_engine, strategy, 216).record
     assert stressed.regimes.risk_estimate == "regime"
-    changed = stressed.problem.instrument_ids[1]
-    _change_a_return(clean_engine, changed, 100, others[99, 0] + 1e-9)
-    with pytest.raises(ValueError, match="changed after it was stored"):
-        _check(clean_engine, strategy, 216)
-    with pytest.raises(NotAcceptedError, match="has not been judged"):
-        require_accepted(clean_engine, stressed.portfolio_key)
-    _change_a_return(clean_engine, changed, 100, others[99, 0])
-
-    # The VaR is above its limit, but the current holdings are riskier.
     decision = _check(clean_engine, strategy, 216).record.decision
     assert decision.outcome == "accepted_reducing_risk"
     require_accepted(clean_engine, stressed.portfolio_key)
@@ -396,19 +402,45 @@ def test_risk_is_measured_on_what_the_portfolio_was_made_from(clean_engine: Engi
     assert (missed.result, missed.measured) == ("warning", 1)
 
 
-def test_commands_hand_over_from_stage_6_to_stage_7_and_back(
-    clean_engine: Engine,
-    database_url: str,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def test_changed_data_cost_a_portfolio_but_not_the_strategy(clean_engine: Engine) -> None:
+    """A return changes by almost nothing after a portfolio was stored and before it is judged."""
+
+    returns = _noise(seed=1, sessions=200)
+    _store_all(clean_engine, returns)
+    strategy = _strategy()
+    first = _optimize(clean_engine, strategy, 160).record
+    assert _check(clean_engine, strategy, 160).record.decision.outcome == "accepted"
+    second = _optimize(clean_engine, strategy, 180).record
+    changed = second.problem.instrument_ids[1]
+    _change_a_return(clean_engine, changed, 100, returns[99, 1] + 1e-9)
+    decision = _check(clean_engine, strategy, 180).record.decision
+    assert _broken(decision) == ["input_data"]
+    with pytest.raises(NotAcceptedError, match="the data changed after the portfolio was stored"):
+        require_accepted(clean_engine, second.portfolio_key)
+
+    # The veto is final, even if the old value comes back. The next date goes on as usual.
+    _change_a_return(clean_engine, changed, 100, returns[99, 1])
+    assert _check(clean_engine, strategy, 180).record.decision == decision
+    assert _optimize(clean_engine, strategy, 200).previous_as_of == first.as_of
+    assert _check(clean_engine, strategy, 200).record.decision.outcome == "accepted"
+
+
+def _closes() -> list[datetime]:
+    """The closes of the exchange from March to December 4, 2026."""
+
     calendar = SessionCalendar("XNYS")
     days = calendar.expected_completed_sessions(
         date(2026, 3, 2), date(2026, 12, 5), as_of=calendar.bounds(date(2026, 12, 4))[1]
     )
-    closes = [calendar.bounds(day)[1] for day in days]
-    ids = _instruments(clean_engine, *SYMBOLS)
-    _store_returns(clean_engine, ids, closes, _noise(1, len(days)))
+    return [calendar.bounds(day)[1] for day in days]
+
+
+def _configure_commands(
+    engine: Engine, database_url: str, monkeypatch: pytest.MonkeyPatch, returns: FloatArray
+) -> Settings:
+    """Store ``returns`` for ``_closes`` and point the commands at them. Returns the settings."""
+
+    _store_returns(engine, _instruments(engine, *SYMBOLS), _closes(), returns)
     loaded = load_settings("dev", environ={"AEGISQUANT_DATABASE_PASSWORD": "unused"})
     settings = loaded.model_copy(
         update={
@@ -418,10 +450,21 @@ def test_commands_hand_over_from_stage_6_to_stage_7_and_back(
             "portfolio_optimization": _strategy().settings,
         }
     )
-    strict = settings.risk_engine.model_copy(update={"max_weight": 0.1})
     for cli in (portfolio_cli, risk_cli):
         monkeypatch.setattr(cli, "load_settings", lambda: settings)
         monkeypatch.setattr(cli, "create_engine", lambda *_, **__: create_engine(database_url))
+    return settings
+
+
+def test_commands_hand_over_from_stage_6_to_stage_7_and_back(
+    clean_engine: Engine,
+    database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    returns = _noise(1, len(_closes()))
+    settings = _configure_commands(clean_engine, database_url, monkeypatch, returns)
+    strict = settings.risk_engine.model_copy(update={"max_weight": 0.1})
 
     def optimize(as_of: str) -> dict[str, Any]:
         assert portfolio_cli.main(["--as-of", as_of]) == 0

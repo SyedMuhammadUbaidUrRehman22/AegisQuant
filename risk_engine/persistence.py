@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -104,10 +105,13 @@ def _event(row: Row[Any]) -> TripRecord | ResetRecord:
     return event
 
 
-def _latest_event(
+def _events(
     connection: Connection, family_key: str | None, as_of: datetime | None
-) -> TripRecord | ResetRecord | None:
-    """See ``RiskRepository.latest_event``. None stands for all strategies or for all dates."""
+) -> list[TripRecord | ResetRecord]:
+    """Each trip in order of its session, or its reset if there is one, as known at ``as_of``.
+
+    None stands for all strategies or for all dates.
+    """
 
     trips, resets = kill_switch_trips, kill_switch_resets
     reset_of_trip = resets.c.trip_key == trips.c.trip_key
@@ -127,11 +131,18 @@ def _latest_event(
         .where(chosen)
         .order_by(trips.c.session)
     ).all()
-    events = [_event(row) for row in rows]
-    blocking = [event for event in events if isinstance(event, TripRecord)]
-    if blocking:
-        return blocking[-1]
-    return events[-1] if events else None
+    return [_event(row) for row in rows]
+
+
+def _latest(events: Sequence[TripRecord | ResetRecord]) -> TripRecord | ResetRecord | None:
+    """The last trip that was not reset. If there is none, the last event."""
+
+    candidates = _open(events) or events
+    return candidates[-1] if candidates else None
+
+
+def _open(events: Sequence[TripRecord | ResetRecord]) -> tuple[TripRecord, ...]:
+    return tuple(event for event in events if isinstance(event, TripRecord))
 
 
 class RiskRepository:
@@ -214,7 +225,7 @@ class RiskRepository:
         with self._engine.begin() as connection:
             if connection.scalar(select(trips.c.trip_key).where(trips.c.trip_key == key)):
                 return False
-            last = _latest_event(connection, record.family_key, None)
+            last = _latest(_events(connection, record.family_key, None))
             if isinstance(last, TripRecord):
                 raise ValueError(
                     f"the kill switch already tripped on {_day(last.session)} and is not reset"
@@ -279,19 +290,18 @@ class RiskRepository:
 
         _require_aware(as_of)
         with self._engine.connect() as connection:
-            return _latest_event(connection, family_key, as_of)
+            return _latest(_events(connection, family_key, as_of))
 
-    def open_trip(self, as_of: datetime) -> TripRecord | None:
-        """The latest trip of any strategy that was not reset by the close ``as_of``, or None.
+    def open_trips(self, as_of: datetime) -> tuple[TripRecord, ...]:
+        """The trips of all strategies that were not reset by the close ``as_of``, oldest first.
 
-        It blocks every strategy. Otherwise changing one setting would be a way around it, because
-        that makes another strategy, whose own switch has not tripped.
+        Each one blocks every strategy. Otherwise changing one setting would be a way around it,
+        because that makes another strategy, whose own switch has not tripped.
         """
 
         _require_aware(as_of)
         with self._engine.connect() as connection:
-            event = _latest_event(connection, None, as_of)
-        return event if isinstance(event, TripRecord) else None
+            return _open(_events(connection, None, as_of))
 
 
 def _require_aware(as_of: datetime) -> None:

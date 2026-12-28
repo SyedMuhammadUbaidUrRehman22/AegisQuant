@@ -1,27 +1,41 @@
 # Risk Engine
 
 Stage 7 judges every portfolio that Stage 6 stores and can veto it. A kill switch blocks new
-portfolios after a deep loss. It is being built in steps. The commands that follow the kill switch
-daily and reset it are still missing.
+portfolios after a deep loss, until a person resets it. The evaluation of both is still missing.
 
 ```bash
+python -m risk_engine monitor --as-of 2026-09-04T21:00:00Z
 python -m portfolio_optimization --as-of 2026-09-04T21:00:00Z
 python -m risk_engine check --as-of 2026-09-04T21:00:00Z
+python -m risk_engine reset --as-of 2026-09-04T21:00:00Z --person "A. Person" --reason "Reviewed"
 ```
 
-The first command stores a portfolio and the second one judges it. It stores the decision, prints
-the outcome, and logs each breach and warning with the measured value, the limit and the reason. Its
-exit code is 0 for an accepted portfolio and 1 for a vetoed one.
+| Command | Run it | What it does | Exit code 1 |
+| --- | --- | --- | --- |
+| `monitor` | every day, once the new returns are stored | shows what is held and how far it has fallen, and trips the kill switch | while the switch blocks |
+| `check` | after each new portfolio | judges the portfolio and stores the decision | for a veto |
+| `reset` | once a person has reviewed the loss | ends the block | only for an error |
+
+Each one prints a line of JSON. Breaches and warnings are also logged, with the measured value, the
+limit and the reason. A command that cannot do its work prints no JSON and stops with an error,
+which is exit code 1 too.
 
 - **Veto:** the portfolio is never bought, and the next one starts from the current holdings. A
   decision is final.
-- **Order:** judge each portfolio before you optimize the next date. Stage 6 stops until then,
-  because it cannot know what the strategy holds.
-- **Changed data:** run both commands before the next ingestion. If a return changed in between, the
-  second one stops with an error and the portfolio must not be executed.
-- **Kill switch:** each check first follows what the strategy held at every close since its first
-  purchase or its last reset. A trip blocks the portfolios of all strategies. Otherwise changing one
-  setting would be a way around it.
+- **Order:** judge each portfolio before you optimize the next date. Stage 6 and `monitor` stop
+  until then, because they cannot know what the strategy holds.
+- **Changed data:** judge a portfolio before the next ingestion. If a return changed in between, the
+  portfolio is vetoed, and the strategy waits for its next date.
+- **Kill switch:** it trips at the first close at which the holdings are more than 15% below their
+  peak. `monitor` and `check` follow every close since the first purchase or the last reset, so they
+  find a loss even if nothing ran on that day. Nothing is sold.
+- **All strategies:** a trip blocks the portfolios of every strategy. Otherwise changing one setting
+  would be a way around it.
+- **Reset:** look at `monitor` first, because it shows how large the loss is by now. The name and
+  the reason are stored for good, but nothing proves the name until there are logins (Stage 10).
+  From the reset on, drawdown is counted anew, and old vetoes stay.
+- **Several trips:** if several strategies have tripped, each trip needs its own reset. Choose one
+  with `--trip` and its `trip_key` from `monitor`.
 - **Execution:** Stage 8 must call `require_accepted` in `service.py` before it trades a portfolio.
   It raises unless the portfolio was accepted.
 
@@ -38,12 +52,11 @@ The parts:
   value, the limit and a reason that a person can read.
 - **`kill_switch.py`** follows the value of the holdings from close to close. It trips when the
   drawdown is above its limit, and only a reset ends the block.
-- **`artifacts.py`, `persistence.py`** (migration `20261228_09`) store each decision and each kill
-  switch event once. A decision is final, a trip can be reset only once, and reading an edited row
-  raises.
-- **`service.py`, `cli.py`** join these for one date. A portfolio is judged with the data that it
-  was made from. What the strategy holds follows from its accepted portfolios, prices and trading
-  costs.
+- **`artifacts.py`, `persistence.py`** (migrations `20261228_09` and `20261228_10`) store each
+  decision and each kill switch event once. A decision is final, a trip can be reset only once, and
+  reading an edited row raises.
+- **`service.py`, `cli.py`** join these for one date. What the strategy holds follows from its
+  accepted portfolios, prices and trading costs.
 - **`evaluation/protocol.py`** locks the evaluation dates, limits and numbers, explained in
   [`docs/stage_7_evaluation_protocol.md`](../docs/stage_7_evaluation_protocol.md).
 

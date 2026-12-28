@@ -88,6 +88,7 @@ def _judge(portfolio: PortfolioRecord, **changes: Any) -> DecisionRecord:
         "held": RISKIER,
         "switch": KillSwitch(0.88),
         "regimes": portfolio.regimes,
+        "data_changed": False,
     }
     values |= changes
     decision = judge(
@@ -147,7 +148,7 @@ def test_decision_round_trips_and_saving_it_again_adds_nothing(
     decision = record.decision
     assert _count(clean_engine, risk_decisions) == 1
     assert _count(clean_engine, risk_measures) == len(decision.proposed) + len(decision.held)
-    assert _count(clean_engine, risk_checks) == 8
+    assert _count(clean_engine, risk_checks) == 9
 
     loaded = repository.load_decision(portfolio.portfolio_key)
     assert loaded.decision_key == record.decision_key
@@ -196,7 +197,7 @@ def test_a_decision_is_final(clean_engine: Engine) -> None:
     with pytest.raises(ValueError, match="already judged as vetoed, and a decision is final"):
         repository.save_decision(_judge(portfolio, weights=SPREAD, proposed=SAFE))
     assert repository.load_decision(portfolio.portfolio_key).decision == veto.decision
-    assert _count(clean_engine, risk_checks) == 8
+    assert _count(clean_engine, risk_checks) == 9
 
 
 def test_a_failed_save_leaves_nothing(clean_engine: Engine) -> None:
@@ -330,24 +331,19 @@ def test_strategies_have_separate_switches(clean_engine: Engine) -> None:
     assert repository.latest_event(other, AS_OF) == _trip(family_key=other)
 
 
-def test_a_trip_of_any_strategy_is_open_until_it_is_reset(clean_engine: Engine) -> None:
-    repository = RiskRepository(clean_engine)
-    first, second = _trip(0), _trip(5, family_key="d" * 64)
-    assert repository.open_trip(AS_OF + timedelta(days=9)) is None
-    for event in (first, second):
-        repository.save_trip(event)
-    repository.save_reset(_reset(second, 6))
-    repository.save_reset(_reset(first, 8))
-    known = {day: repository.open_trip(AS_OF + timedelta(days=day)) for day in range(-1, 10)}
-    assert known == {
-        -1: None,
-        **dict.fromkeys(range(5), first),
-        5: second,
-        6: first,
-        7: first,
-        8: None,
-        9: None,
-    }
+def test_the_trips_of_all_strategies_are_open_until_they_are_reset(clean_engine: Engine) -> None:
+    repository = RiskRepository(_without_indexes(clean_engine))
+    trips = tuple(_trip(day, family_key=str(day) * 64) for day in range(6))
+    assert repository.open_trips(AS_OF + timedelta(days=9)) == ()
+    # So many trips in the wrong order do not come back in the right one by chance.
+    for trip in reversed(trips):
+        repository.save_trip(trip)
+    for day in range(-1, 6):
+        assert repository.open_trips(AS_OF + timedelta(days=day)) == trips[: day + 1]
+    repository.save_reset(_reset(trips[5], 6))
+    repository.save_reset(_reset(trips[0], 8))
+    for day, still_open in ((5, trips), (6, trips[:5]), (7, trips[:5]), (8, trips[1:5])):
+        assert repository.open_trips(AS_OF + timedelta(days=day)) == still_open
 
 
 def test_a_reset_needs_a_stored_trip(clean_engine: Engine) -> None:
@@ -471,6 +467,23 @@ def test_what_was_judged_or_reset_cannot_be_deleted(clean_engine: Engine) -> Non
     for table in (portfolio_runs, risk_decisions, kill_switch_trips):
         with pytest.raises(IntegrityError):
             _edit(clean_engine, table.delete())
+
+
+def test_the_rule_on_changed_data_survives_a_downgrade(clean_engine: Engine) -> None:
+    """Code from before revision 10 can still read the decision, but not store such a check."""
+
+    repository, portfolio = RiskRepository(clean_engine), _portfolio(clean_engine)
+    record = _judge(portfolio, data_changed=True)
+    repository.save_decision(record)
+    configuration = Config("alembic.ini")
+    try:
+        command.downgrade(configuration, "20261228_09")
+        assert repository.load_decision(portfolio.portfolio_key).decision == record.decision
+        with pytest.raises(IntegrityError, match="ck_risk_checks_rule_known"):
+            _edit(clean_engine, update(risk_checks).values(rule="input_data"))
+    finally:
+        command.upgrade(configuration, "head")
+    assert repository.load_decision(portfolio.portfolio_key).decision == record.decision
 
 
 def test_migration_downgrades_and_upgrades_and_matches_metadata(migrated_engine: Engine) -> None:
