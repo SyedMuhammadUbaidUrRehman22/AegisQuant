@@ -27,11 +27,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 FloatArray = NDArray[np.float64]
+RiskEstimate = Literal["normal", "regime"]
 
 OBJECTIVE_SCALE = 10_000.0  # The solver works in basis points per holding period.
 # The solver stops at a duality gap of ``SOLVER_TOLERANCE * max(1, |scaled objective|)``. A solve
@@ -135,21 +137,27 @@ class RegimeStatus:
 
     - Regimes used: no ``fallback_reason`` and ``signal_age_sessions`` is 0.
     - Regimes requested but unusable: ``fallback_reason`` says why.
-    - Regimes switched off: every field is None.
+    - Regimes switched off: reason and ages are None.
 
     ``signal_age_sessions`` counts the sessions since the latest regime probability.
     ``model_age_sessions`` counts the sessions since the model behind it was trained, 1 to 63 with
     Stage 3's quarterly refits. A higher model age with a current signal means that a refit failed
     and the old model still serves. Both ages are None when there is no regime history.
+
+    ``risk_estimate`` names the covariance that was optimized: ``regime`` if usable regimes showed
+    more risk than normal, otherwise ``normal``.
     """
 
     fallback_reason: str | None = None
     signal_age_sessions: int | None = None
     model_age_sessions: int | None = None
+    risk_estimate: RiskEstimate = "normal"
 
     def __post_init__(self) -> None:
         if self.fallback_reason is not None and not self.fallback_reason.strip():
             raise ValueError("fallback_reason must not be blank")
+        if self.risk_estimate == "regime" and not self.used:
+            raise ValueError("only usable regimes can supply the risk estimate")
         signal, model = self.signal_age_sessions, self.model_age_sessions
         if (signal is None) != (model is None):
             raise ValueError("regime ages must be given together")

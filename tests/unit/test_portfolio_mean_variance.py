@@ -230,12 +230,7 @@ def test_identical_assets_are_handled() -> None:
 
 
 @pytest.fixture
-def solver_log(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[pytest.LogCaptureFixture]:
-    """Capture the log even after Alembic's ``fileConfig`` disabled existing loggers."""
-
-    monkeypatch.setattr(mean_variance.logger, "disabled", False)
+def solver_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
     with caplog.at_level(logging.INFO, logger=mean_variance.logger.name):
         yield caplog
 

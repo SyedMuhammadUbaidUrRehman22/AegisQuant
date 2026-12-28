@@ -219,9 +219,11 @@ def test_status_reports_why_and_how_old() -> None:
     def status(effect: str = "covariance", **changes: Any) -> RegimeStatus:
         return build_problem(_calibrate(**changes), _settings(regime_effect=effect), None)[1]
 
-    assert status() == RegimeStatus(None, 0, 400)
+    assert status() == RegimeStatus(None, 0, 400, "regime")
+    assert status(sessions=350) == RegimeStatus(None, 0, 350, "normal")  # Calm.
+    assert status("risk_aversion") == RegimeStatus(None, 0, 400, "normal")
     assert status(rows=last_50, models=[recent], min_state_sessions=2.0) == RegimeStatus(
-        None, 0, 50
+        None, 0, 50, "regime"
     )
     assert status("none") == RegimeStatus()
     stale = status(rows=every[: 2 * 390])

@@ -26,7 +26,12 @@ from monte_carlo.calibration import (
     horizon_covariance,
 )
 from monte_carlo.contracts import MarketParameters, RegimeParameters
-from portfolio_optimization.contracts import FloatArray, PortfolioProblem, RegimeStatus
+from portfolio_optimization.contracts import (
+    FloatArray,
+    PortfolioProblem,
+    RegimeStatus,
+    RiskEstimate,
+)
 
 
 def build_problem(
@@ -66,7 +71,10 @@ def build_problem(
         cost_per_side=settings.cost_per_side,
         previous_weights=previous_weights,
     )
-    return problem, RegimeStatus() if regimes is None else _regime_status(calibrated, regimes)
+    if regimes is None:
+        return problem, RegimeStatus()
+    estimate: RiskEstimate = "normal" if covariance is normal else "regime"
+    return problem, _regime_status(calibrated, regimes, estimate)
 
 
 def at_least_normal(current: FloatArray, normal: FloatArray) -> FloatArray:
@@ -108,7 +116,9 @@ def _stressed_probability(parameters: RegimeParameters) -> float:
 
 
 def _regime_status(
-    calibrated: CalibratedMarket, regimes: RegimeCalibration | RegimeUnavailable
+    calibrated: CalibratedMarket,
+    regimes: RegimeCalibration | RegimeUnavailable,
+    risk_estimate: RiskEstimate,
 ) -> RegimeStatus:
     """Ages count sessions of the calibration window, so they cannot exceed its length."""
 
@@ -120,4 +130,5 @@ def _regime_status(
         calibrated.fallback_reason,
         signal_age_sessions=sum(session > latest for session in sessions),
         model_age_sessions=sum(session > trained for session in sessions),
+        risk_estimate=risk_estimate,
     )

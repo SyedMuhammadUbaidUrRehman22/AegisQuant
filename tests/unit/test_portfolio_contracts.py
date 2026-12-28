@@ -173,3 +173,10 @@ def test_inconsistent_regime_status_is_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         RegimeStatus(reason, signal, model)
+
+
+@pytest.mark.parametrize("unusable", [(None, None, None), ("stale: 3 sessions", 3, 17)])
+def test_only_usable_regimes_can_supply_the_risk_estimate(unusable: tuple[Any, ...]) -> None:
+    assert RegimeStatus(None, 0, 17, "regime").used
+    with pytest.raises(ValueError, match="only usable regimes"):
+        RegimeStatus(*unusable, "regime")

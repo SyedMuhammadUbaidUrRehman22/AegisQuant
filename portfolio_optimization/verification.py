@@ -8,7 +8,20 @@ from __future__ import annotations
 
 import numpy as np
 
-from portfolio_optimization.contracts import FloatArray, PortfolioProblem
+from portfolio_optimization.contracts import FloatArray, OptimizationError, PortfolioProblem
+
+
+def require_best(problem: PortfolioProblem, weights: FloatArray) -> None:
+    """Raise ``OptimizationError`` unless ``weights`` are the best allowed, up to rounding."""
+
+    if np.any(weights > problem.max_weight):
+        raise OptimizationError(f"a weight is above max_weight {problem.max_weight:g}")
+    gap, limit = optimality_gap(problem, weights), allowed_gap(problem)
+    if not gap <= limit:
+        raise OptimizationError(
+            f"another portfolio could be better by {gap:.3g} per holding period, "
+            f"more than the {limit:g} allowed for rounding"
+        )
 
 
 def allowed_gap(problem: PortfolioProblem) -> float:

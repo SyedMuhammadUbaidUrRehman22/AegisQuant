@@ -15,7 +15,7 @@ from portfolio_optimization.contracts import (
     TargetPortfolio,
     to_target_portfolio,
 )
-from portfolio_optimization.verification import allowed_gap, optimality_gap
+from portfolio_optimization.verification import require_best
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +43,7 @@ def optimize_mean_variance(problem: PortfolioProblem) -> TargetPortfolio:
         raise OptimizationError(f"the solver stopped with status {status!r} instead of 'optimal'")
 
     target = to_target_portfolio(problem, np.asarray(weights.value, dtype=np.float64))
-    gap, limit = optimality_gap(problem, target.weights), allowed_gap(problem)
-    if not gap <= limit:
-        raise OptimizationError(
-            f"another portfolio could be better by {gap:.3g} per holding period, "
-            f"more than the {limit:g} allowed for rounding"
-        )
+    require_best(problem, target.weights)
     return target
 
 
