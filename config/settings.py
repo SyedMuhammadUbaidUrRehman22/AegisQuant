@@ -220,6 +220,52 @@ class PortfolioOptimizationSettings(BaseModel):
     holding_sessions: int = Field(ge=1, le=252)
 
 
+class InstrumentGroup(BaseModel):
+    """Instruments that tend to fall together, and the largest share they may have in total."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    max_weight: float = Field(gt=0, le=1)
+    instruments: tuple[str, ...] = Field(min_length=1)
+
+
+class RiskEngineSettings(BaseModel):
+    """Validated limits for Stage 7. A limit is the largest value that is still allowed.
+
+    Instruments and lookback come from ``monte_carlo``, the trading cost from
+    ``portfolio_optimization``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    confidence: float = Field(ge=0.9, lt=1)
+    # Above 20% in one day, a percentage was almost certainly typed instead of a decimal.
+    max_var: float = Field(gt=0, le=0.2)
+    max_weight: float = Field(gt=0, le=1)
+    groups: dict[str, InstrumentGroup]
+    warn_drawdown: float = Field(gt=0, lt=1)
+    max_drawdown: float = Field(gt=0, lt=1)
+    max_signal_age_sessions: int = Field(ge=0)
+    max_missed_refits: int = Field(ge=0)
+    volatility_decay: float = Field(gt=0, lt=1)
+    volatility_start_sessions: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _consistent_limits(self) -> RiskEngineSettings:
+        if self.warn_drawdown >= self.max_drawdown:
+            raise ValueError("warn_drawdown must be below max_drawdown")
+        groups = self.groups.values()
+        symbols = [symbol for group in groups for symbol in group.instruments]
+        if len(set(symbols)) != len(symbols):
+            raise ValueError("an instrument can be in one group only")
+        room = sum(min(item.max_weight, self.max_weight * len(item.instruments)) for item in groups)
+        if room < 1 - 1e-12:
+            raise ValueError(
+                f"the weight limits have room for {room:.0%} of a portfolio, so all are vetoed"
+            )
+        return self
+
+
 class Settings(BaseModel):
     """Complete validated application settings."""
 
@@ -232,6 +278,7 @@ class Settings(BaseModel):
     representation_learning: RepresentationLearningSettings
     monte_carlo: MonteCarloSettings
     portfolio_optimization: PortfolioOptimizationSettings
+    risk_engine: RiskEngineSettings
 
     @model_validator(mode="after")
     def _weights_can_reach_one(self) -> Settings:
@@ -241,6 +288,22 @@ class Settings(BaseModel):
                 f"portfolio_optimization.max_weight {limit:g} cannot reach 100% with the "
                 f"{count} monte_carlo.instruments"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _risk_limits_fit_the_data(self) -> Settings:
+        risk = self.risk_engine
+        grouped = {symbol for group in risk.groups.values() for symbol in group.instruments}
+        misplaced = grouped.symmetric_difference(self.monte_carlo.instruments)
+        if misplaced:
+            raise ValueError(
+                "risk_engine.groups must hold exactly the monte_carlo.instruments; "
+                f"missing or unknown: {sorted(misplaced)}"
+            )
+        days = self.monte_carlo.lookback_sessions - risk.volatility_start_sessions
+        # The VaR is one of the worst past days, see risk_engine/contracts.py.
+        if (days + 1) * (1 - risk.confidence) < 1 - 1e-9:
+            raise ValueError(f"{days} past days are too few for a VaR at {risk.confidence:g}")
         return self
 
 

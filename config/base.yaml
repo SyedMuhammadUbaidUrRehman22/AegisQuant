@@ -117,3 +117,42 @@ portfolio_optimization:
   # Paid on every sale and again on every purchase; 0.0005 is 0.05%.
   cost_per_side: 0.0005
   holding_sessions: 21
+
+risk_engine:
+  # The independent check of every portfolio. A limit is the largest value that is still allowed.
+  # Losses are positive decimals: 0.025 is a loss of 2.5%. Instruments and lookback come from the
+  # monte_carlo section and the trading cost from portfolio_optimization.
+  # VaR: the loss over the next session that is exceeded on 1% of days. 2.5% matches a volatility of
+  # about 17% a year, roughly that of SPY at normal risk.
+  confidence: 0.99
+  max_var: 0.025
+  # Largest share of one instrument. The optimizer has its own limit, and loosening that one does not
+  # loosen this check.
+  max_weight: 0.25
+  # Largest share of instruments that tend to fall together. Each instrument must be in exactly one
+  # group, so a new one cannot escape the limits unnoticed. Equal weight holds 60% in equity, 25% in
+  # bond and 15% in commodity.
+  groups:
+    equity:
+      max_weight: 0.75
+      instruments: [SPY, QQQ, IWM, DIA, EFA, EEM, VNQ, XLE, XLF, XLK, XLP, XLU]
+    bond:
+      # No limit.
+      max_weight: 1.0
+      instruments: [TLT, IEF, SHY, LQD, HYG]
+    commodity:
+      max_weight: 0.30
+      instruments: [GLD, SLV, USO]
+  # Fall from the highest value so far, daily and after costs. The first only logs a warning. Above
+  # the second, the kill switch blocks every new portfolio until a person resets it.
+  warn_drawdown: 0.10
+  max_drawdown: 0.15
+  # An old regime signal only warns up to this age. An older one, or no history, is a veto.
+  max_signal_age_sessions: 5
+  # This many missed quarterly refits of the regime model only warn. One more is a veto.
+  max_missed_refits: 1
+  # The deciding VaR rescales past returns to today's volatility: a moving average of squared
+  # returns in which the past keeps 94% of its weight each day. 0.94 is what RiskMetrics uses for
+  # daily returns and was not tuned. The first 60 sessions only start the average.
+  volatility_decay: 0.94
+  volatility_start_sessions: 60
