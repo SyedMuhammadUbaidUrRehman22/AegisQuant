@@ -104,7 +104,7 @@ class LimitCheck:
                 raise ValueError(f"{self.rule} must be measured")
         elif not math.isfinite(self.measured):
             raise ValueError(f"{self.rule} must be measured as a finite number")
-        elif self.measured > self.limit and self.result != "breached":
+        elif is_above(self.measured, self.limit) and self.result != "breached":
             raise ValueError(f"{self.rule} is above its limit, which is a breach")
         if not math.isfinite(self.limit):
             raise ValueError(f"{self.rule} needs a finite limit")
@@ -157,6 +157,13 @@ class RiskDecision:
         if broken == {"value_at_risk"} and self.reduces_risk:
             return "accepted_reducing_risk"
         return "vetoed"
+
+
+def is_above(measured: float, limit: float) -> bool:
+    """Whether a limit is broken. Smaller differences than ``_ROUNDING`` are floating-point noise:
+    computed as 1 - 0.85, a fall of 15% is a little more than 0.15."""
+
+    return measured > limit + _ROUNDING
 
 
 def deciding_measure(measures: Sequence[RiskMeasure]) -> RiskMeasure:

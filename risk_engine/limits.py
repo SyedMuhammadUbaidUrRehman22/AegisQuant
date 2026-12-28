@@ -1,0 +1,133 @@
+"""Judge a proposed portfolio by every rule of ``risk_engine.contracts``, as a pure function."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from datetime import UTC
+
+from config.settings import RiskEngineSettings
+from portfolio_optimization.contracts import MAX_CASH_WEIGHT, RegimeStatus
+from risk_engine.contracts import (
+    LimitCheck,
+    Result,
+    RiskDecision,
+    RiskMeasure,
+    Rule,
+    deciding_measure,
+    is_above,
+)
+from risk_engine.kill_switch import KillSwitch
+
+
+def judge(
+    weights: Mapping[str, float],
+    *,
+    proposed: Sequence[RiskMeasure],
+    held: Sequence[RiskMeasure],
+    switch: KillSwitch,
+    regimes: RegimeStatus,
+    settings: RiskEngineSettings,
+    refit_interval_sessions: int,
+) -> RiskDecision:
+    """The decision on ``weights``, which are given by symbol.
+
+    ``proposed`` measures these weights and ``held`` the current holdings; it is empty before the
+    first purchase. ``switch`` is the kill switch after the same close. ``regimes`` says how regimes
+    entered the portfolio, whose model is refitted every ``refit_interval_sessions``.
+    """
+
+    total = math.fsum(weights.values())
+    if not (min(weights.values()) >= 0 and abs(total - 1) <= MAX_CASH_WEIGHT):
+        raise ValueError("weights must be nonnegative and sum to one")
+    grouped = {symbol for group in settings.groups.values() for symbol in group.instruments}
+    ungrouped = sorted(set(weights) - grouped)
+    if ungrouped:
+        raise ValueError(f"no group limit covers {ungrouped}")
+    var = deciding_measure(proposed).var
+    largest = max(weights, key=lambda symbol: weights[symbol])
+    checks = [
+        _check(
+            "value_at_risk",
+            var,
+            settings.max_var,
+            f"one-day VaR at {100 * settings.confidence:g}% is {var:.2%}, "
+            f"limit {settings.max_var:.2%}",
+        ),
+        _weight_check("instrument_weight", largest, weights[largest], settings.max_weight),
+    ]
+    for name, group in settings.groups.items():
+        share = math.fsum(weights.get(symbol, 0.0) for symbol in group.instruments)
+        checks.append(_weight_check("group_weight", name, share, group.max_weight))
+    checks += [
+        _switch_check(switch, settings),
+        _signal_check(regimes, settings.max_signal_age_sessions),
+        _model_check(regimes, refit_interval_sessions, settings.max_missed_refits),
+    ]
+    return RiskDecision(tuple(proposed), tuple(held), tuple(checks))
+
+
+def _check(
+    rule: Rule,
+    measured: float,
+    limit: float,
+    reason: str,
+    *,
+    subject: str | None = None,
+    otherwise: Result = "passed",
+) -> LimitCheck:
+    """A breach if ``measured`` is above ``limit``, ``otherwise`` what the caller says."""
+
+    result: Result = "breached" if is_above(measured, limit) else otherwise
+    return LimitCheck(rule, result, measured, limit, reason, subject)
+
+
+def _weight_check(rule: Rule, subject: str, weight: float, limit: float) -> LimitCheck:
+    reason = f"{subject} holds {weight:.2%}, limit {limit:.2%}"
+    return _check(rule, weight, limit, reason, subject=subject)
+
+
+def _switch_check(switch: KillSwitch, settings: RiskEngineSettings) -> LimitCheck:
+    """A trip is a breach until it is reset, whatever the drawdown is by now."""
+
+    result: Result = "passed"
+    reason = f"drawdown is {switch.drawdown:.2%}, limit {settings.max_drawdown:.2%}"
+    if switch.trip is not None:
+        result = "breached"
+        day = switch.trip.session.astimezone(UTC).date().isoformat()
+        reason = f"tripped on {day} at a drawdown of {switch.trip.drawdown:.2%} and not reset since"
+    elif is_above(switch.drawdown, settings.warn_drawdown):
+        result = "warning"
+        reason += f", warning at {settings.warn_drawdown:.2%}"
+    return LimitCheck("kill_switch", result, switch.drawdown, settings.max_drawdown, reason)
+
+
+def _signal_check(regimes: RegimeStatus, limit: int) -> LimitCheck:
+    """The latest regime probability must exist and be recent, unless regimes are switched off.
+
+    A recent one that is unusable only warns, because the deciding VaR does not need regimes.
+    """
+
+    age, fallback = regimes.signal_age_sessions, regimes.fallback_reason
+    if age is None:
+        if fallback is None:
+            return LimitCheck("regime_signal", "passed", None, limit, "regimes are switched off")
+        return LimitCheck("regime_signal", "breached", None, limit, fallback)
+    reason = f"sessions since the latest regime probability: {age}, limit {limit}"
+    if fallback is not None:
+        reason += f"; {fallback}"
+    otherwise: Result = "passed" if fallback is None else "warning"
+    return _check("regime_signal", age, limit, reason, otherwise=otherwise)
+
+
+def _model_check(regimes: RegimeStatus, refit_interval_sessions: int, limit: int) -> LimitCheck:
+    """Refits that the regime model missed: 0 up to one interval old, 1 up to two, and so on."""
+
+    age = regimes.model_age_sessions
+    if age is None:
+        return LimitCheck("regime_model", "passed", None, limit, "no regime model is in use")
+    missed = (age - 1) // refit_interval_sessions
+    reason = f"missed refits of the regime model: {missed}, limit {limit}; it is {age} sessions old"
+    return _check(
+        "regime_model", missed, limit, reason, otherwise="warning" if missed else "passed"
+    )
