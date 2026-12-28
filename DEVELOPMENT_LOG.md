@@ -1862,3 +1862,22 @@ session during this audit. They were not changed or validated here.
   results are unchanged.
 - **Not verified.** The evaluation ran on returns rebuilt from the raw price files, because
   `aegis_research` was not running. Their hashes match the ones documented for that database.
+
+## Stage 7 completion - 2026-12-28
+
+- **Scope.** VaR and CVaR by four methods, limits on VaR, weights, drawdown, regimes and changed
+  data, a stored decision for every portfolio, a kill switch that only a person resets (migrations
+  `20261228_09` and `20261228_10`), and three commands. Stage 6 now starts from the last accepted
+  portfolio. The evaluation's dates, limits and single test were committed before any VaR was
+  computed.
+- **Exit test.** Passed on PostgreSQL: a portfolio that Stage 6 allows is vetoed, stored with its
+  reason and never bought, and a tripped kill switch blocks until it is reset.
+- **VaR.** Losses exceeded the 99% VaR on 39 of 3,486 days, where 34.9 are expected and 24 to 46
+  pass. Five of them fell within 14 sessions of the COVID crash, so breaches come in clusters.
+- **Limits and kill switch.** They blocked trades in 2008, 2020 and 2022, but changed the worst
+  drawdown by one percentage point at most. In 2008 the switch tripped at 15.7% and the loss went on
+  to 37.8%, because nothing is sold.
+- **Open.** Whether a trip should also sell is a decision for Stage 8. The name of the person who
+  resets the switch is not proven until there are logins (Stage 10).
+- **Not verified.** `aegis_research` was not running. The evaluation ran on returns rebuilt from the
+  raw price files in a separate PostgreSQL database, and their hash is that of Stage 6's results.

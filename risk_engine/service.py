@@ -29,7 +29,7 @@ from monte_carlo.contracts import (
 )
 from monte_carlo.simulators import simulate_gbm, simulate_regime_switching
 from portfolio_optimization.artifacts import PortfolioRecord
-from portfolio_optimization.contracts import one_way_turnover, trading_cost
+from portfolio_optimization.contracts import RiskEstimate, one_way_turnover, trading_cost
 from portfolio_optimization.estimates import simple_covariance
 from portfolio_optimization.persistence import PortfolioRepository
 from portfolio_optimization.service import Strategy, accepted_portfolios, current_holdings
@@ -139,20 +139,10 @@ def _judge(
     simulation: SimulationConfig,
 ) -> DecisionRecord:
     holdings = follow_holdings(engine, strategy, calibrated, settings)
-    # The risk estimate that the portfolio was optimized with, unless the data changed.
-    parameters = (
-        calibrated.parameters
-        if portfolio.regimes.risk_estimate == "regime"
-        else calibrated.market.parameters
-    )
-    scenarios = (
-        simulate_gbm(parameters, simulation)
-        if isinstance(parameters, MarketParameters)
-        else simulate_regime_switching(parameters, simulation)
-    )
+    parameters, scenarios = optimized_risk(calibrated, portfolio.regimes.risk_estimate, simulation)
 
     def measure(weights: FloatArray) -> tuple[RiskMeasure, ...]:
-        return _measures(weights, calibrated.panel, parameters, scenarios, settings)
+        return measure_by_every_method(weights, calibrated.panel, parameters, scenarios, settings)
 
     proposed = portfolio.target.weights
     refit_interval = strategy.regime_config.refit_interval_sessions
@@ -351,7 +341,21 @@ def _data_changed(calibrated: CalibratedMarket, portfolio: PortfolioRecord) -> b
     return portfolio.input_hash != expected
 
 
-def _measures(
+def optimized_risk(
+    calibrated: CalibratedMarket, risk_estimate: RiskEstimate, simulation: SimulationConfig
+) -> tuple[MarketParameters | RegimeParameters, ScenarioSet]:
+    """The risk estimate that Stage 6 optimized with, and scenarios drawn from it.
+
+    ``risk_estimate`` is what the portfolio's ``RegimeStatus`` names. If the data changed since,
+    ``calibrated`` is the estimate from the new data.
+    """
+
+    if risk_estimate == "regime" and isinstance(calibrated.parameters, RegimeParameters):
+        return calibrated.parameters, simulate_regime_switching(calibrated.parameters, simulation)
+    return calibrated.market.parameters, simulate_gbm(calibrated.market.parameters, simulation)
+
+
+def measure_by_every_method(
     weights: FloatArray,
     panel: ReturnPanel,
     parameters: MarketParameters | RegimeParameters,

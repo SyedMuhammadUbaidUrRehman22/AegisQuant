@@ -1,7 +1,7 @@
 # Risk Engine
 
 Stage 7 judges every portfolio that Stage 6 stores and can veto it. A kill switch blocks new
-portfolios after a deep loss, until a person resets it. The evaluation of both is still missing.
+portfolios after a deep loss, until a person resets it.
 
 ```bash
 python -m risk_engine monitor --as-of 2026-09-04T21:00:00Z
@@ -39,6 +39,17 @@ which is exit code 1 too.
 - **Execution:** Stage 8 must call `require_accepted` in `service.py` before it trades a portfolio.
   It raises unless the portfolio was accepted.
 
+```bash
+python -m risk_engine.evaluation
+```
+
+This runs the evaluation, whose rules were fixed in advance in the
+[protocol](../docs/stage_7_evaluation_protocol.md). It takes about two minutes, only reads the
+database and writes its report to `data/reports/stage_7/`. It refuses other returns than those that
+the protocol names. The VaR passed its test. The limits and the kill switch hardly changed the
+losses in crises, because they block trades and sell nothing; see the
+[results](../docs/stage_7_evaluation_results.md).
+
 The parts:
 
 - **`contracts.py`** fixes units, VaR and CVaR, the format of a decision, and what a veto and the
@@ -57,8 +68,9 @@ The parts:
   reading an edited row raises.
 - **`service.py`, `cli.py`** join these for one date. What the strategy holds follows from its
   accepted portfolios, prices and trading costs.
-- **`evaluation/protocol.py`** locks the evaluation dates, limits and numbers, explained in
-  [`docs/stage_7_evaluation_protocol.md`](../docs/stage_7_evaluation_protocol.md).
+- **`evaluation/`** follows the protocol. `protocol.py` locks its dates, limits and numbers,
+  `coverage.py` compares the VaR of each close with the next loss, `replay.py` follows a strategy
+  with or without the engine, and `report.py` runs everything.
 
 Tables: [`docs/stage_7_data_dictionary.md`](../docs/stage_7_data_dictionary.md). The limits are in
 the `risk_engine` section of `config/base.yaml`.
