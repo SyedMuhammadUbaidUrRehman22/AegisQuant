@@ -192,3 +192,14 @@ execution_engine:
     fraction: 1.0
     max_participation: 0.20
     max_sessions: 5
+
+backtesting:
+  # A walk-forward run opens an account in 2013 and trades it to the end of the data. It is stored in
+  # a database of its own, never in the one above, which holds the account of the daily commands.
+  database_name: aegisquant_backtest
+  # After a trip of the kill switch a person decides. In a backtest a fixed rule does: on each
+  # decision date from this many sessions after the trip on, it asks for the recovery.
+  recovery_after_sessions: 63
+  # An ETF above its weight limit would block every recovery, for years if nobody acts. The rule then
+  # sells it down to this share of the limit and asks again on the next date.
+  sell_down_to: 0.9

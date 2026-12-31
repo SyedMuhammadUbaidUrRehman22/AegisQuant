@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import make_url
 
 from config.settings import (
+    BacktestingSettings,
     ExecutionEngineSettings,
     MonteCarloSettings,
     PortfolioOptimizationSettings,
@@ -388,3 +389,36 @@ def test_liquidation_settings_reject_invalid_values(
 
     with pytest.raises(ValidationError, match=message):
         ExecutionEngineSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"database_name": ""}, "at least 1 character"),
+        ({"recovery_after_sessions": 0}, "greater than or equal to 1"),
+        ({"recovery_after_sessions": 253}, "less than or equal to 252"),
+        ({"sell_down_to": 1}, "less than 1"),
+        # Percent typed instead of a decimal.
+        ({"sell_down_to": 90}, "less than 1"),
+        ({"sell_down_to": 0}, "greater than 0"),
+        ({"sell_down_to": float("nan")}, "finite number"),
+        ({"start": "2013-01-03"}, "Extra inputs are not permitted"),
+    ],
+)
+def test_backtesting_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    payload = load_settings("dev", environ={}).backtesting.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        BacktestingSettings.model_validate(payload)
+
+
+def test_a_backtest_never_shares_the_database_of_the_daily_commands() -> None:
+    """Its account would mix with the one that ``submit`` and ``settle`` work on."""
+
+    settings = load_settings("dev", environ={})
+    assert settings.backtesting.database_name != settings.database.name
+
+    with pytest.raises(ValidationError, match="database_name must not be 'aegisquant_backtest'"):
+        load_settings("dev", environ={"AEGISQUANT_DATABASE_NAME": "aegisquant_backtest"})
