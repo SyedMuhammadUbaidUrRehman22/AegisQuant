@@ -104,6 +104,8 @@ class _Market:
     ids: tuple[int, ...]
     # It falls a little with the others and then rises, until it is above the limit of an ETF.
     gold: tuple[float, float] = (-0.02, 0.06)
+    # After this session, every rise is a fall, nobody pays a dividend, and volumes are others.
+    changed_after: int | None = None
     stored: int = 0
     loaded: list[date] = field(default_factory=list)
 
@@ -111,7 +113,10 @@ class _Market:
         """Store the bars up to a day, without those that are stored. TLT pays a few dividends."""
 
         self.loaded.append(through)
-        closes = np.round(50 * np.exp(np.cumsum(_returns(self.gold), axis=0)), 2)
+        returns = _returns(self.gold)
+        known = len(CLOSES) if self.changed_after is None else self.changed_after + 1
+        returns[known:] *= -1
+        closes = np.round(50 * np.exp(np.cumsum(returns, axis=0)), 2)
         opens = np.vstack([closes[:1], closes[:-1]])
         last = sum(close.date() <= through for close in CLOSES)
         if last <= self.stored:
@@ -133,7 +138,7 @@ class _Market:
                         "low": min(pair),
                         "close": pair[1],
                         "adjusted_close": pair[1],
-                        "volume": 5_000_000,
+                        "volume": 5_000_000 if number < known else 4_000_000,
                         "source_name": "fixture",
                         "ingestion_run_id": run_id,
                         "contract_version": 1,
@@ -149,7 +154,7 @@ class _Market:
                 "source_name": "fixture",
                 "ingestion_run_id": run_id,
             }
-            for number in range(self.stored, last)
+            for number in range(self.stored, min(last, known))
             if number % 25 == 0
         ]
         with self.engine.begin() as connection:
@@ -280,7 +285,7 @@ def _finished(market: _Market, settings: Settings, records: tuple[StepRecord, ..
 
 @pytest.fixture(scope="module")
 def whole_run(migrated_engine: Engine, tmp_path_factory: pytest.TempPathFactory) -> _Run:
-    """One run without an interruption, whose prices come in date by date."""
+    """One run without an interruption, whose prices come in session by session."""
 
     empty_tables(migrated_engine)
     market = _Market(migrated_engine, _instruments(migrated_engine, *SYMBOLS))
@@ -362,8 +367,10 @@ def test_every_portfolio_starts_from_what_the_account_holds(whole_run: _Run) -> 
         )
 
 
-def test_prices_come_in_with_the_dates(whole_run: _Run) -> None:
-    assert whole_run.loaded == [close.date() for close in (*DATES, END)]
+def test_prices_come_in_session_by_session(whole_run: _Run) -> None:
+    """From the first date on. Before it, there is nothing to settle."""
+
+    assert whole_run.loaded == [close.date() for close in CLOSES[164:187]]
 
 
 def test_every_record_describes_the_days_of_its_own_date(whole_run: _Run) -> None:

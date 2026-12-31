@@ -69,10 +69,15 @@ def _is_empty_or_from(files: OfflineProvider, connection: Connection) -> bool:
     if ingestion_runs.name not in tables:
         return not tables
     runs = ingestion_runs.c
-    stored = connection.scalars(
-        select(runs.snapshot_sha256).where(runs.status == RunStatus.SUCCEEDED.value).distinct()
+    stored = connection.execute(
+        select(runs.snapshot_sha256, runs.adapter_version)
+        .where(runs.status == RunStatus.SUCCEEDED.value)
+        .distinct()
     )
-    return files.digests.issuperset(stored)
+    # The version also shows whether something was changed on the way into the database.
+    return all(
+        digest in files.digests and version == files.adapter_version for digest, version in stored
+    )
 
 
 def _create_if_missing(settings: Settings, name: str) -> None:
@@ -89,39 +94,58 @@ def _create_if_missing(settings: Settings, name: str) -> None:
         engine.dispose()
 
 
+class PriceLoader:
+    """Stores the prices of ``files`` bit by bit, with the ingestion of Stage 1 and all its checks.
+
+    An ETF is stored as a whole or not at all, so an interrupted load can be started again.
+    """
+
+    def __init__(
+        self, engine: Engine, files: OfflineProvider, settings: DataPipelineSettings
+    ) -> None:
+        repository = MarketDataRepository(engine)
+        self._service = configured_service(
+            settings, repository=repository, provider=files, snapshots=files
+        )
+        self._calendar = SessionCalendar(stage_6.CALENDAR_CODE)
+        self._next: dict[str, date] = {}
+        for instrument in repository.seed_instruments(STAGE_1_UNIVERSE):
+            latest = repository.latest_session(instrument.instrument_id)
+            start = settings.historical_start if latest is None else latest + timedelta(days=1)
+            self._next[instrument.canonical_symbol] = start
+
+    def load(self, through: date) -> None:
+        """Store the prices of every ETF up to the session ``through``, from where they end now.
+
+        Raises if there are later ones already, because whoever asks may not know them yet.
+        """
+
+        end = through + timedelta(days=1)
+        if max(self._next.values()) > end:
+            raise ValueError(f"the database holds prices after {through}, which is not over yet")
+        requests = [
+            IngestionRequest(canonical_symbol=symbol, start_date=start, end_date=end)
+            for symbol, start in self._next.items()
+            if start < end
+        ]
+        done = self._service.ingest_batch(requests, as_of=self._calendar.bounds(through)[1])
+        failed = [
+            f"{item.canonical_symbol} ({item.error_message})"
+            for item in done.results
+            if item.status is not RunStatus.SUCCEEDED
+        ]
+        if failed:
+            raise RuntimeError(f"prices were not loaded: {', '.join(failed)}")
+        self._next = dict.fromkeys(self._next, end)
+
+
 def load_prices(
     engine: Engine, files: OfflineProvider, settings: DataPipelineSettings, *, through: date
 ) -> None:
-    """Store the prices of every ETF up to the session ``through``, from where they end now.
+    """Store the prices of every ETF up to the session ``through`` at once."""
 
-    It is the ingestion of Stage 1 with all its checks. An ETF is stored as a whole or not at all,
-    so an interrupted load can be started again.
-    """
-
-    repository = MarketDataRepository(engine)
-    requests = []
-    for instrument in repository.seed_instruments(STAGE_1_UNIVERSE):
-        latest = repository.latest_session(instrument.instrument_id)
-        start = settings.historical_start if latest is None else latest + timedelta(days=1)
-        if start <= through:
-            requests.append(
-                IngestionRequest(
-                    canonical_symbol=instrument.canonical_symbol,
-                    start_date=start,
-                    end_date=through + timedelta(days=1),
-                )
-            )
-    service = configured_service(settings, repository=repository, provider=files, snapshots=files)
-    close = SessionCalendar(stage_6.CALENDAR_CODE).bounds(through)[1]
-    logger.info("backtest.load etfs=%d through=%s", len(requests), through)
-    done = service.ingest_batch(requests, as_of=close)
-    failed = [
-        f"{item.canonical_symbol} ({item.error_message})"
-        for item in done.results
-        if item.status is not RunStatus.SUCCEEDED
-    ]
-    if failed:
-        raise RuntimeError(f"prices were not loaded: {', '.join(failed)}")
+    logger.info("backtest.load through=%s", through)
+    PriceLoader(engine, files, settings).load(through)
 
 
 def check_returns(engine: Engine, symbols: Sequence[str]) -> ReturnPanel:

@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, date, datetime
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from itertools import pairwise
 
@@ -67,8 +67,9 @@ class Backtest:
     """One run on a database of its own.
 
     ``dates`` are the closes of the decision dates, and the account is settled up to ``end``.
-    ``load`` stores the prices up to a session. It is called when the run reaches a date, so a run
-    with it cannot see any later price. Without it, all prices must be stored already.
+    Without ``load``, all prices must be stored already. With it, the run is blind: ``load`` stores
+    the prices up to a session, and is called for one session after the other. Each is settled
+    before the prices of the next one are there.
     """
 
     def __init__(
@@ -120,8 +121,7 @@ class Backtest:
                 if step == STEPS[-1]:
                     self._log(records, time.perf_counter() - started)
                     started = time.perf_counter()
-            if self._load is not None:
-                self._load(_day(self._end))
+            self._prices(self._end)
             self._settle(self._end)
         require_complete(records, self._dates)
         return tuple(records)
@@ -143,8 +143,15 @@ class Backtest:
         )
 
     def _prices(self, as_of: datetime) -> Result:
-        if self._load is not None:
-            self._load(_day(as_of))
+        if self._load is None:
+            return DONE
+        account = read_status(self._engine).account
+        if account is not None:
+            # The step ``account`` settles the last one.
+            for session in _sessions_between(account.session, as_of):
+                self._load(_day(session))
+                self._settle(session)
+        self._load(_day(as_of))
         return DONE
 
     def _features(self, as_of: datetime) -> Result:
@@ -266,6 +273,16 @@ class Backtest:
 
 def _fallback(reason: str | None) -> Result:
     return DONE if reason is None else ("fallback", reason)
+
+
+def _sessions_between(after: datetime, before: datetime) -> Iterator[datetime]:
+    """The closes of all sessions between these two."""
+
+    calendar = SessionCalendar(stage_6.CALENDAR_CODE)
+    days = calendar.expected_completed_sessions(
+        _day(after) + timedelta(days=1), _day(before), as_of=before
+    )
+    return (calendar.bounds(day)[1] for day in days)
 
 
 def _day(close: datetime) -> date:

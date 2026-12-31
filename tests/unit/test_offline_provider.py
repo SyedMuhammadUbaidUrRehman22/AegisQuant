@@ -49,6 +49,18 @@ def test_a_part_has_only_its_own_rows_and_belongs_to_the_same_file(tmp_path: Pat
     assert _contents(tmp_path) == before
 
 
+def test_a_file_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blind run asks for one session at a time, thousands of times."""
+
+    digest = SnapshotStore(tmp_path).write(BATCH).sha256
+    provider = OfflineProvider(tmp_path, BATCH.source_name, {"SPY": digest})
+    read, reads = provider.read_batch, []
+    monkeypatch.setattr(provider, "read_batch", lambda item: reads.append(item) or read(item))
+    parts = [provider.fetch(instrument(), _request(day, DAYS[3])).rows for day in DAYS[:3]]
+    assert parts == [BATCH.rows[:3], BATCH.rows[1:3], BATCH.rows[2:3]]
+    assert len(reads) == 1
+
+
 @pytest.mark.parametrize(
     ("start", "end"), [(date(2024, 1, 1), DAYS[3]), (DAYS[0], date(2024, 1, 7))]
 )

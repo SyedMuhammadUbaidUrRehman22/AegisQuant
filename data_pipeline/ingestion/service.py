@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import cache
 from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -58,8 +59,12 @@ def _source_digest(root: Path | None = None) -> str:
     return digest.hexdigest()
 
 
+@cache
 def _code_state() -> tuple[str, bool]:
-    """Return a Git revision or deterministic runtime-source digest and dirty state."""
+    """Return a Git revision or deterministic runtime-source digest and dirty state.
+
+    It is found once per process, because a running process does not load changed code.
+    """
 
     # Resolve from this source tree; the caller's working directory may be another repository.
     root = Path(__file__).resolve().parents[2]

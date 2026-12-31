@@ -170,6 +170,18 @@ Two runs that know the same prices up to a date must store the same up to that d
 | Forecasts | Models are approved by the results of all years |
 | Portfolio | The risk estimate includes the next session |
 
+**Made precise on 2026-12-31**, while the tests were built and before the full run on real
+prices. All of it makes the tests stricter than the table says, or states their limit:
+
+- **Equal** means the same factor: a price that rose by a factor of 1.25 falls by it. Volumes are
+  changed in the same way, and there are no dividends or splits after the date.
+- **The blind run** settles each session before it gets the prices of the next one. What is settled
+  after the last decision date is compared too.
+- **Models:** each run trains its own and cannot read those of another.
+- **Between two dates,** features and regimes are calculated together at the later one, in every
+  run. A look ahead that stays between them would be the same in all three. So a test on the
+  made-up market also calculates them session by session, which must give the same.
+
 ## Exit test
 
 Stage 9 passes when:

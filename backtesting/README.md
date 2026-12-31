@@ -1,8 +1,9 @@
 # Backtesting
 
 Stage 9 runs the whole system over its full history, date by date, and checks that no step sees the
-future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The run is
-built; the leakage tests, the report and the full run on real prices are still to come.
+future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The run and
+the leakage tests are built; the report, the shuffle test and the full run on real prices are still
+to come.
 
 - `contracts.py`: the nine steps of a decision date, what each one records, and what a leak is.
 - `evaluation/protocol.py`: the locked dates, raw files and numbers.
@@ -11,6 +12,8 @@ built; the leakage tests, the report and the full run on real prices are still t
   needs the optional `ml` extra (PyTorch, see the root README).
 - `harness/strategies.py`: the strategies of Stage 6, and `forecast`.
 - `harness/runner.py`: the run itself. It calls the code of every stage and calculates nothing.
+- `harness/leakage.py`: two more runs that must do the same, one without the future and one with
+  another.
 - `harness/recovery.py`: the rule that stands in for a person after a trip of the kill switch.
 - `harness/records.py`: what is stored about each step, see the
   [data dictionary](../docs/stage_9_data_dictionary.md).
@@ -75,6 +78,36 @@ It stops with an error if
 
 What was stored before stays. Started again, the run stops at the same place until the cause is
 gone.
+
+## Find leaks
+
+```bash
+python -m backtesting leaks
+```
+
+A step has a leak if it uses something that was only known later. The command makes two more runs
+and compares every record with the main run. If the main run is not finished, it finishes it first.
+
+| Run | Prices | What must be the same |
+| --- | --- | --- |
+| Main | All of them from the start, so a leak could use them | |
+| Blind | Each session's only when the run reaches it | Everything |
+| Changed future | After 2020-03-09, every rise is a fall and every fall a rise | Everything up to that date |
+
+The output names, for both, how many records were compared and the first that differs, or `null`.
+The date and the step of that record show where a leak comes in. The command then also ends with
+exit code 1.
+
+**It can be stopped at any time**, like `run`, and needs the same things. It takes about two hours
+on a laptop if the main run is finished. The two runs have databases of their own: the name of the
+main one with `_blind` and `_changed` added.
+
+**After a change of the code**, delete all three databases before you compare. Otherwise the
+finished parts are not repeated, and the comparison is between two versions of the code.
+
+The tests in `tests/integration/test_stage9_leakage.py` show on a made-up market that this finds
+leaks: four are built in on purpose, one at a time, and each is found on its first date and at its
+own step.
 
 ## Forecasts without hindsight
 

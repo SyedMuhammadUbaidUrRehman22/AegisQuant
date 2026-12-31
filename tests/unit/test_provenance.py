@@ -30,6 +30,10 @@ def test_source_digest_tracks_runtime_but_not_migrations(tmp_path: Path) -> None
     assert _source_digest(tmp_path) != baseline
 
 
+def test_code_state_is_found_once_per_process() -> None:
+    assert _code_state() is _code_state()
+
+
 def test_code_state_reads_this_repository_from_any_working_directory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -41,6 +45,6 @@ def test_code_state_reads_this_repository_from_any_working_directory(
 
     monkeypatch.setattr(service.subprocess, "run", fake_run)
 
-    _code_state()
+    _code_state.__wrapped__()  # Without what an earlier test left in the cache.
 
     assert directories == [Path(service.__file__).resolve().parents[2]] * 2

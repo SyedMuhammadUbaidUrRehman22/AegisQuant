@@ -67,8 +67,6 @@ def _run(settings: Settings) -> dict[str, Any]:
     # Imported here, because the forecasts need PyTorch and the other command does not.
     from backtesting.harness.runner import Backtest, protocol_dates
 
-    for name in _QUIET:
-        logging.getLogger(name).setLevel(logging.WARNING)
     dates, end = protocol_dates()
     with _database(settings) as (engine, loaded):
         records = Backtest(engine, settings, dates=dates, end=end).run()
@@ -92,7 +90,24 @@ def _run(settings: Settings) -> dict[str, Any]:
     }
 
 
-COMMANDS = {"load": _load, "run": _run}
+def _leaks(settings: Settings) -> dict[str, Any]:
+    from backtesting.harness.leakage import leakage_tests
+    from backtesting.harness.runner import protocol_dates
+
+    dates, end = protocol_dates()
+    with _database(settings) as (engine, loaded):
+        tests = leakage_tests(engine, settings, dates=dates, end=end)
+    found: dict[str, Any] = {}
+    for name, done in tests.items():
+        first = None
+        if done.first_difference is not None:
+            as_of, step = done.first_difference
+            first = {"date": as_of.astimezone(UTC).date().isoformat(), "step": step}
+        found[name] = {"records": done.records, "first_difference": first}
+    return loaded | {"settings_hash": settings_hash(settings), "leakage_tests": found}
+
+
+COMMANDS = {"load": _load, "run": _run, "leaks": _leaks}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -104,14 +119,22 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "run", help="work through all decision dates, or go on where an earlier run stopped"
     )
+    commands.add_parser(
+        "leaks", help="repeat the run without the future, and with another one, and compare"
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one command. It returns 0 or raises."""
+    """Run one command. It returns 0, 1 if a leak was found, or raises."""
 
     arguments = _parser().parse_args(argv)
     settings = load_settings()
     logging.basicConfig(level=settings.app.log_level)
-    print(json.dumps(COMMANDS[arguments.command](settings), sort_keys=True))
-    return 0
+    if arguments.command != "load":
+        for name in _QUIET:
+            logging.getLogger(name).setLevel(logging.WARNING)
+    done = COMMANDS[arguments.command](settings)
+    print(json.dumps(done, sort_keys=True))
+    tests = done.get("leakage_tests", {}).values()
+    return int(any(test["first_difference"] is not None for test in tests))

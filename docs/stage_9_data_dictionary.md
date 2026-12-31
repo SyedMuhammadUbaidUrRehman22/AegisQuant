@@ -60,6 +60,11 @@ contains what `account` did.
 The rows are read in the order of their primary key and written as JSON: numbers with all their
 digits, times in UTC. A test fails if a table is added that no step covers.
 
+**The leakage tests** compare these records between three databases: the one of the main run, and
+the same name with `_blind` and `_changed`. The last one does not hold the prices of the raw files
+after 2020-03-09. Its `ingestion_runs.adapter_version` says so with `changed-after-2020-03-09`, and
+no other run can use it.
+
 ## Unfinished runs
 
 - **Order:** the records are always the first ones of the planned dates and steps, without a gap.

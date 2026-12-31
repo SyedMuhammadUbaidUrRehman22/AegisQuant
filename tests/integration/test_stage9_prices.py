@@ -15,7 +15,7 @@ from sqlalchemy import Engine, create_engine, func, inspect, make_url, select, t
 
 from backtesting import cli
 from backtesting.evaluation import protocol
-from backtesting.harness.prices import check_returns, load_prices, open_database
+from backtesting.harness.prices import PriceLoader, check_returns, load_prices, open_database
 from config import load_settings
 from config.settings import Settings
 from data_pipeline.ingestion.calendars import SessionCalendar
@@ -156,8 +156,9 @@ def test_prices_are_the_same_however_they_are_loaded(
 ) -> None:
     files = _write_raw_files(tmp_path)
     before = _contents(tmp_path)
+    loader = PriceLoader(clean_engine, _provider(tmp_path, files), SETTINGS)
     for through in parts:
-        load_prices(clean_engine, _provider(tmp_path, files), SETTINGS, through=through)
+        loader.load(through)
         # The next session is not there before it is asked for.
         with clean_engine.connect() as connection:
             assert connection.scalar(select(func.max(ohlcv_bars.c.session_date))) == through
@@ -166,6 +167,8 @@ def test_prices_are_the_same_however_they_are_loaded(
     assert _stored_actions(clean_engine) == ACTIONS
     # Every run names the file that its rows came from, and the raw folder is as it was.
     assert sorted(_runs(clean_engine, "succeeded")) == sorted([*files.items()] * len(parts))
+    with clean_engine.connect() as connection:
+        assert connection.scalar(select(func.sum(ingestion_runs.c.rows_unchanged))) == 0
     assert _contents(tmp_path) == before
 
 
@@ -187,6 +190,15 @@ def test_an_interrupted_load_goes_on_where_it_stopped(clean_engine: Engine, tmp_
     assert _stored_bars(clean_engine) == [bar for etf in range(20) for bar in _bars(etf)]
     # Nothing was loaded a second time.
     assert sorted(_runs(clean_engine, "succeeded")) == sorted(files.items())
+
+
+def test_prices_that_are_not_known_yet_are_noticed(clean_engine: Engine, tmp_path: Path) -> None:
+    """Whoever asks for the prices up to a day may not find later ones."""
+
+    provider = _provider(tmp_path, _write_raw_files(tmp_path))
+    load_prices(clean_engine, provider, SETTINGS, through=SESSIONS[3])
+    with pytest.raises(ValueError, match="the database holds prices after 2024-01-04"):
+        load_prices(clean_engine, provider, SETTINGS, through=SESSIONS[2])
 
 
 def test_the_file_of_another_etf_is_refused(clean_engine: Engine, tmp_path: Path) -> None:
@@ -318,6 +330,27 @@ def test_a_database_with_other_prices_is_left_alone(own_settings: Settings, tmp_
         found = connection.scalar(text("SELECT version_num FROM alembic_version"))
     assert found == "20260903_01"
     engine.dispose()
+
+
+def test_a_database_with_another_future_is_only_for_its_own_run(
+    own_settings: Settings, tmp_path: Path
+) -> None:
+    """Its prices come from the same raw files, so the files alone do not tell them apart."""
+
+    pytest.importorskip("torch")
+    from backtesting.harness.leakage import ChangedFuture
+
+    files = _write_raw_files(tmp_path)
+    changed = ChangedFuture(tmp_path, SOURCE_NAME, files, SESSIONS[2])
+    engine = open_database(own_settings, changed)
+    load_prices(engine, changed, SETTINGS, through=SESSIONS[-1])
+    engine.dispose()
+
+    open_database(own_settings, changed).dispose()
+    later = ChangedFuture(tmp_path, SOURCE_NAME, files, SESSIONS[3])
+    for other in (_provider(tmp_path, files), later):
+        with pytest.raises(ValueError, match="is in use, but not for these raw files"):
+            open_database(own_settings, other)
 
 
 def test_a_database_of_something_else_is_left_alone(
