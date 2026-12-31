@@ -19,6 +19,7 @@ from risk_engine.service import Holdings, monitor_holdings, reset_kill_switch
 from risk_engine.tables import kill_switch_resets, kill_switch_trips
 from tests.integration.test_stage5_calibration import _bar_end
 from tests.integration.test_stage5_scenarios import _count
+from tests.integration.test_stage7_decisions import _edit
 from tests.integration.test_stage7_service import (
     SETTINGS,
     _broken,
@@ -79,8 +80,7 @@ def test_a_loss_between_two_runs_is_found_after_it_was_recovered(
     assert _broken(_decide(clean_engine, strategy, 255)) == ["kill_switch"]
 
     # A run on every day finds the same trip, warns before it, and stores it once.
-    with clean_engine.begin() as connection:
-        connection.execute(kill_switch_trips.delete())
+    _edit(clean_engine, kill_switch_trips.delete())
     caplog.clear()
     warned = [day for day, fall in falls.items() if 0.10 < fall <= 0.15 and day < tripped]
     assert warned

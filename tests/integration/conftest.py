@@ -46,7 +46,10 @@ def clean_engine(migrated_engine: Engine) -> Iterator[Engine]:
             text(
                 "TRUNCATE TABLE ohlcv_bars, corporate_actions, ingestion_runs, "
                 "instrument_source_symbols, instruments, forecast_models, scenario_runs, "
-                "portfolio_runs, kill_switch_trips "
+                "portfolio_runs, kill_switch_trips, trading_state_events, execution_approvals, "
+                "execution_orders, execution_order_events, execution_fills, "
+                "account_cash_movements, account_splits, account_values, account_positions, "
+                "liquidations, liquidation_results, simulated_broker_states "
                 "RESTART IDENTITY CASCADE"
             )
         )
