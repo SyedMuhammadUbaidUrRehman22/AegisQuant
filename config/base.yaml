@@ -156,3 +156,39 @@ risk_engine:
   # daily returns and was not tuned. The first 60 sessions only start the average.
   volatility_decay: 0.94
   volatility_start_sessions: 60
+  # A tripped kill switch can be reset once its cause is gone: the drawdown is back at max_drawdown or
+  # below, or the one-day VaR of what is held is at most this. After a full sale a drawdown never
+  # recovers, so it cannot be the only way. All other limits must pass too.
+  recovery_max_var: 0.0125
+
+execution_engine:
+  # The simulated account. Stage 8 has no real broker, and the blueprint allows no live or paper
+  # trading before Stage 9 has validated the whole pipeline.
+  starting_cash: 1000000
+  # vwap follows the volume curve below. Without a known volume an order uses twap: equal parts.
+  algorithm: vwap
+  # Assumed, because there are no intraday data: the share of a session's volume in each of 13 equal
+  # intervals (half hours), high at the open and highest at the close.
+  volume_curve: [0.13, 0.08, 0.07, 0.06, 0.055, 0.05, 0.05, 0.05, 0.055, 0.06, 0.07, 0.09, 0.18]
+  # Largest share of the volume of an interval that all orders in one instrument may take together.
+  max_participation: 0.10
+  # Share of the account that a rebalance leaves in cash, because prices can rise before the fill.
+  cash_buffer: 0.005
+  # Costs are decimals of the price. 0.0002 is wider than the usual half spread of these ETFs.
+  half_spread: 0.0002
+  # Times daily volatility and the square root of the share of the interval's volume. 1 is the rule of
+  # thumb that trading a whole day's volume costs about one day's volatility.
+  temporary_impact: 1.0
+  # Times daily volatility and the share of the session's volume traded so far. 0.314 is the estimate
+  # of Almgren, Thum, Hauptmann and Li (2005) without their factor for shares outstanding.
+  permanent_impact: 0.314
+  # Used by almgren_chriss only, per dollar: higher sells faster to avoid price risk.
+  risk_aversion: 1.0e-6
+  # Sessions behind the volatility and the average volume that an order is planned with.
+  liquidity_sessions: 20
+  # An emergency liquidation is started by a person only. It sells this fraction of every position,
+  # trades faster than a rebalance, and stops as failed if it needs more sessions than this.
+  liquidation:
+    fraction: 1.0
+    max_participation: 0.20
+    max_sessions: 5
