@@ -13,6 +13,8 @@ from backtesting.contracts import settings_hash
 from backtesting.evaluation import protocol
 from config import load_settings
 from data_pipeline.ingestion.calendars import SessionCalendar
+from data_pipeline.universe import STAGE_1_UNIVERSE
+from execution_engine.contracts import require_key
 from portfolio_optimization.evaluation import protocol as stage_6
 from portfolio_optimization.evaluation.strategies import OPTIMIZED
 from risk_engine.evaluation import protocol as stage_7
@@ -51,6 +53,13 @@ def test_dates_and_data_are_those_of_the_earlier_stages(
     assert (len(decisions), decisions[0], decisions[-1]) == (166, first, last)
     assert len(stage_7.return_dates(sessions)) == 3486
     assert protocol.DATA_HASH_PREFIX == "2fd4aa194cb7"
+
+
+def test_every_etf_has_a_raw_file_of_its_own() -> None:
+    assert list(protocol.RAW_FILES) == [seed.source_symbol for seed in STAGE_1_UNIVERSE]
+    assert len(set(protocol.RAW_FILES.values())) == len(STAGE_1_UNIVERSE)
+    for symbol, digest in protocol.RAW_FILES.items():
+        require_key(symbol, digest)
 
 
 def test_the_strategies_are_the_seven_of_stage_6_and_forecast() -> None:

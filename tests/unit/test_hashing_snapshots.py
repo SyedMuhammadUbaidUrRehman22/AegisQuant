@@ -3,12 +3,17 @@
 import gzip
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
-from data_pipeline.ingestion.snapshots import SnapshotStore
+from data_pipeline.ingestion.snapshots import SnapshotStore, snapshot_reference
 from data_pipeline.schema import SnapshotReference
-from data_pipeline.schema.hashing import normalized_batch_sha256, sha256_bytes
+from data_pipeline.schema.hashing import (
+    canonical_json_bytes,
+    normalized_batch_sha256,
+    sha256_bytes,
+)
 from tests.factories import canonical_bar, source_batch, source_row
 
 
@@ -56,3 +61,24 @@ def test_normalized_hash_tracks_economic_content_not_quality_metadata() -> None:
         )
         == baseline_hash
     )
+
+
+def test_a_stored_batch_can_be_read_back_unchanged(tmp_path: Path) -> None:
+    batch = source_batch((source_row(date(2024, 1, 2), dividend="0.5"),))
+    store = SnapshotStore(tmp_path)
+
+    reference = store.write(batch)
+
+    assert store.read_batch(reference) == batch
+    assert store.write(store.read_batch(reference)) == reference
+
+
+def test_a_batch_of_another_format_is_refused(tmp_path: Path) -> None:
+    payload = canonical_json_bytes({"format_version": 2, "rows": []})
+    reference = snapshot_reference("yahoo_finance", sha256_bytes(payload))
+    path = tmp_path / reference.relative_path
+    path.parent.mkdir(parents=True)
+    path.write_bytes(gzip.compress(payload, mtime=0))
+
+    with pytest.raises(ValueError, match="Unsupported snapshot format: 2"):
+        SnapshotStore(tmp_path).read_batch(reference)

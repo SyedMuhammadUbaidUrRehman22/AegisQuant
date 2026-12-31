@@ -19,7 +19,9 @@ The answers will be reported whatever they are.
 - **Same as Stages 6 to 8:** the 20 ETFs, the 166 decision dates from 2013-01-03 to 2026-10-14 and
   the 3,486 daily returns from 2013-01-07 to 2026-11-13. The returns must have the `data_hash` of
   those stages, which starts with `2fd4aa194cb7`. No date is dropped.
-- **Prices** come from the stored raw files and go into a separate, empty database.
+- **Prices** come from 20 stored raw files and go into a separate, empty database. `protocol.py`
+  names each file by its SHA-256, because the `data_hash` only covers returns, not opening prices,
+  volumes, dividends or splits.
 - **Settings** are those that ship with every stage. One hash over all of them is locked, so a
   changed setting is noticed.
 

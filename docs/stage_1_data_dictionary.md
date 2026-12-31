@@ -105,3 +105,7 @@ ingestion timestamps. It also excludes mutable quality flags and the contract ve
 economic content remains equal across quality-policy or schema-version changes; contract version is
 recorded separately on every run and canonical bar. Snapshot files and reports are local/generated
 data and are not committed.
+
+`python -m backtesting load` ingests stored snapshots again without asking the provider. Such a run
+has `adapter_version = offline-1`, writes no snapshot, and names the original one. Its rows are those
+of the requested range, which can be shorter than the snapshot.

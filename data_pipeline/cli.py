@@ -15,7 +15,7 @@ from sqlalchemy import create_engine
 from config import load_settings
 from data_pipeline.ingestion.provider import YahooFinanceProvider
 from data_pipeline.ingestion.repository import MarketDataRepository
-from data_pipeline.ingestion.service import IngestionService
+from data_pipeline.ingestion.service import IngestionService, configured_service
 from data_pipeline.ingestion.snapshots import SnapshotStore
 from data_pipeline.quality_checks import write_batch_report
 from data_pipeline.schema import IngestionRequest
@@ -69,17 +69,11 @@ def _build_service() -> tuple[MarketDataRepository, IngestionService]:
     engine = create_engine(settings.database.sqlalchemy_url(), pool_pre_ping=True)
     repository = MarketDataRepository(engine)
     pipeline = settings.data_pipeline
-    service = IngestionService(
+    service = configured_service(
+        pipeline,
         repository=repository,
         provider=YahooFinanceProvider(timeout_seconds=pipeline.request_timeout_seconds),
         snapshots=SnapshotStore(pipeline.raw_data_dir),
-        max_attempts=pipeline.max_attempts,
-        backoff_base_seconds=pipeline.backoff_base_seconds,
-        backoff_cap_seconds=pipeline.backoff_cap_seconds,
-        price_jump_fraction=pipeline.price_jump_warning_fraction,
-        repeated_ohlc_sessions=pipeline.repeated_ohlc_warning_sessions,
-        volume_spike_multiple=pipeline.volume_spike_warning_multiple,
-        volume_window_sessions=pipeline.volume_window_sessions,
     )
     return repository, service
 
