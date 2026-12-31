@@ -26,10 +26,8 @@ def portfolio_returns(weights: FloatArray, log_returns: FloatArray) -> FloatArra
     return np.asarray(np.expm1(log_returns) @ weights, dtype=np.float64)
 
 
-def scaled_historical_measure(
-    returns: FloatArray, confidence: float, *, decay: float, start_sessions: int
-) -> RiskMeasure:
-    """The deciding measure: past returns, rescaled to the volatility expected for the next session.
+def rescaled_returns(returns: FloatArray, *, decay: float, start_sessions: int) -> FloatArray:
+    """Past returns, rescaled to the volatility expected for the next session.
 
     The expected variance starts as the average of the first ``start_sessions`` squared returns.
     After each later session it keeps ``decay`` of its value and takes the rest from the squared
@@ -56,13 +54,22 @@ def scaled_historical_measure(
     )
     # One entry per later session, made before that session, and a last one for the next session.
     scaled = returns[start_sessions:] * np.sqrt(expected[-1] / expected[:-1])
-    return RiskMeasure("scaled_historical", 1, *_var_and_cvar(scaled, confidence))
+    return np.asarray(scaled, dtype=np.float64)
+
+
+def scaled_historical_measure(
+    returns: FloatArray, confidence: float, *, decay: float, start_sessions: int
+) -> RiskMeasure:
+    """The deciding measure: the tail of ``rescaled_returns``."""
+
+    scaled = rescaled_returns(returns, decay=decay, start_sessions=start_sessions)
+    return RiskMeasure("scaled_historical", 1, *var_and_cvar(scaled, confidence))
 
 
 def historical_measure(returns: FloatArray, confidence: float) -> RiskMeasure:
     """Past returns as they were. Slow to react, because every session counts the same."""
 
-    return RiskMeasure("historical", 1, *_var_and_cvar(returns, confidence))
+    return RiskMeasure("historical", 1, *var_and_cvar(returns, confidence))
 
 
 def parametric_measure(
@@ -94,7 +101,7 @@ def monte_carlo_measure(
         )
     total = scenarios.log_returns[:, :horizon_sessions].sum(axis=1)
     returns = portfolio_returns(weights, total)
-    return RiskMeasure("monte_carlo", horizon_sessions, *_var_and_cvar(returns, confidence))
+    return RiskMeasure("monte_carlo", horizon_sessions, *var_and_cvar(returns, confidence))
 
 
 def tail_size(count: int, confidence: float) -> int:
@@ -106,6 +113,8 @@ def tail_size(count: int, confidence: float) -> int:
     return size
 
 
-def _var_and_cvar(returns: FloatArray, confidence: float) -> tuple[float, float]:
+def var_and_cvar(returns: FloatArray, confidence: float) -> tuple[float, float]:
+    """Both losses among equally likely ``returns``, see ``risk_engine.contracts``."""
+
     worst = np.sort(returns)[: tail_size(len(returns), confidence)]
     return -float(worst[-1]), -float(worst.mean())

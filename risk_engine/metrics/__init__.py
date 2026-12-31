@@ -6,8 +6,10 @@ from risk_engine.metrics.measures import (
     monte_carlo_measure,
     parametric_measure,
     portfolio_returns,
+    rescaled_returns,
     scaled_historical_measure,
     tail_size,
+    var_and_cvar,
 )
 
 __all__ = [
@@ -16,6 +18,8 @@ __all__ = [
     "monte_carlo_measure",
     "parametric_measure",
     "portfolio_returns",
+    "rescaled_returns",
     "scaled_historical_measure",
     "tail_size",
+    "var_and_cvar",
 ]
