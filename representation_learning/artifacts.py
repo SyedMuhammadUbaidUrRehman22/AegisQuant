@@ -68,6 +68,12 @@ def feature_identities_from_registry(
     )
 
 
+def feature_set_hash(identities: Sequence[FeatureIdentity]) -> str:
+    """Hash of the ordered feature identities."""
+
+    return sha256_bytes(_canonical([item.as_json() for item in identities]))
+
+
 def config_hash(config: Mapping[str, ConfigValue]) -> str:
     """Hash of the complete fit configuration (architecture, optimizer, windows, seed, ...)."""
 
@@ -198,9 +204,7 @@ class ForecastModelRecord:
 
     @property
     def feature_set_hash(self) -> str:
-        """Hash of the ordered feature identities."""
-
-        return sha256_bytes(_canonical(self.feature_identities_json))
+        return feature_set_hash(self.feature_identities)
 
     @property
     def family(self) -> ForecastFamily:

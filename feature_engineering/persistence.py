@@ -98,9 +98,16 @@ class FeatureRepository:
         return affected
 
     def read_as_of(
-        self, as_of: datetime, *, registry: FeatureRegistry | None = None
+        self,
+        as_of: datetime,
+        *,
+        registry: FeatureRegistry | None = None,
+        start: datetime | None = None,
     ) -> tuple[RowMapping, ...]:
-        """Read only current registered definitions available by the requested instant."""
+        """Read only current registered definitions available by the requested instant.
+
+        ``start`` leaves out all bars that end before it, for callers that need no longer history.
+        """
 
         if as_of != as_of or as_of.utcoffset() is None:
             raise ValueError("as_of must be timezone-aware")
@@ -121,6 +128,8 @@ class FeatureRepository:
                 feature_values.c.feature_name,
             )
         )
+        if start is not None:
+            statement = statement.where(feature_values.c.bar_end_at >= start)
         # Explicit disjunction avoids returning obsolete feature versions or hashes.
         statement = statement.where(
             or_(

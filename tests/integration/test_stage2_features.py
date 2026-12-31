@@ -99,6 +99,10 @@ def test_canonical_to_materialized_features_is_idempotent_and_point_in_time_corr
     assert len(first) == len(second) == len(stored) == 65 * 2 * 5
     assert first == second
     assert all(row["feature_as_of"] <= row["bar_end_at"] <= cutoff for row in stored)
+    start = cutoff - timedelta(days=3)
+    recent = FeatureRepository(clean_engine).read_as_of(cutoff, start=start)
+    assert recent == tuple(row for row in stored if row["bar_end_at"] >= start)
+    assert len(recent) == 4 * 2 * 5
     expected = {
         (row.instrument_id, row.feature_name, row.definition_hash, row.bar_end_at): (
             row.value,

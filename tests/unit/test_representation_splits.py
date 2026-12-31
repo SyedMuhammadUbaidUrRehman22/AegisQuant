@@ -35,9 +35,13 @@ def days(dataset: WindowedDataset, indices: np.ndarray) -> list[int]:
     return sorted(set((offset // np.timedelta64(1, "D")).tolist()))
 
 
-def make_folds(dataset: WindowedDataset) -> tuple[Fold, ...]:
+def make_folds(dataset: WindowedDataset, *, keep_incomplete: bool = False) -> tuple[Fold, ...]:
     return rolling_origin_folds(
-        dataset, initial_train_sessions=20, validation_sessions=10, test_sessions=10
+        dataset,
+        initial_train_sessions=20,
+        validation_sessions=10,
+        test_sessions=10,
+        keep_incomplete=keep_incomplete,
     )
 
 
@@ -55,6 +59,20 @@ def test_fold_boundaries_are_purged_exactly() -> None:
     for fold in folds:
         for part in (fold.train, fold.validation, fold.test):
             assert np.bincount(dataset.instrument_ids[part]).tolist() == [part.size // 2] * 2
+
+
+def test_an_incomplete_test_period_is_kept_only_on_request() -> None:
+    dataset = panel(65)
+    *complete, last = make_folds(dataset, keep_incomplete=True)
+    for mine, theirs in zip(complete, make_folds(dataset), strict=True):
+        for part in ("train", "validation", "test"):
+            np.testing.assert_array_equal(getattr(mine, part), getattr(theirs, part))
+    assert last.number == 3
+    assert days(dataset, last.train) == list(range(45))
+    assert days(dataset, last.validation) == list(range(50, 55))
+    assert days(dataset, last.test) == list(range(60, 65))
+    # An empty period is not an incomplete one.
+    assert len(make_folds(panel(60), keep_incomplete=True)) == 3
 
 
 def test_purging_uses_label_ends_rather_than_a_fixed_offset() -> None:

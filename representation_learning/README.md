@@ -24,7 +24,8 @@ database. `--no-store` skips the database and checkpoints; `--seed` overrides th
   without arbitrary pickle and are verified by content hash.
 - **`persistence.py`** (migration `20261224_06`) stores immutable models and forecasts.
   `read_point_in_time` serves only `trained_through < bar_end_at <= as_of`, and only promoted models
-  by default. Each evaluation is its own model family.
+  by default. Each evaluation is its own model family. So are the models that Stage 9 approves
+  without hindsight.
 
 Results: [`docs/stage_4_evaluation_results.md`](../docs/stage_4_evaluation_results.md). Schema:
 [`docs/stage_4_data_dictionary.md`](../docs/stage_4_data_dictionary.md).

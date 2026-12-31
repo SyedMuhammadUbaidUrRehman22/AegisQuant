@@ -131,15 +131,31 @@ qualifying model with the latest `trained_through` wins. Unpromoted models are i
 caller passes `promoted_only=False`, which is for research. Two considered models of one family that
 share a `trained_through` raise as ambiguous.
 
+`family_models(family, as_of)` returns the models themselves, those with `trained_through <= as_of`.
+
 Limits of this guarantee:
 
 - It covers the model's inputs, not the promotion decision. Promotion is decided once from all
   held-out folds, so serving a promoted model's early forecasts in a backtest carries selection
-  hindsight that the backtest must disclose.
+  hindsight that the backtest must disclose. Stage 9 avoids it with a family of its own, see
+  [below](#models-of-a-backtest).
 - As in Stages 2 and 3, it is event-time replay on the current canonical snapshot. A later price
   revision changes `dataset_hash` and `model_key`. `python -m representation_learning` also stores
   the evaluated dataset's hash in `config`, so an evaluation on longer or revised data is a new
   family. Reads name one family, and therefore one evaluation, explicitly.
+
+## Models of a backtest
+
+`backtesting/harness/forecasts.py` stores the models of Stage 9 in the same tables. They are trained
+like the folds of an evaluation, but each is approved only by what earlier models had achieved when
+it was trained. In these rows:
+
+- `config` has `"approved_by": "earlier_models"` in place of `evaluation_dataset_sha256`. This makes
+  them a family of their own.
+- `fold_metrics` holds the results of the earlier test years as they were known at
+  `trained_through`. The latest year lacks its last five sessions, whose labels were not known yet.
+- The first model has no `fold_metrics` and is not promoted.
+- The last model may have forecasts for only a part of its test year.
 
 ## Configuration
 
