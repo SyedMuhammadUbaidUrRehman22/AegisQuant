@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 import numpy as np
@@ -11,7 +11,7 @@ import pytest
 from config import load_settings
 from config.settings import Settings
 from monte_carlo.calibration import ReturnPanel
-from portfolio_optimization import cli
+from portfolio_optimization import cli, service
 from portfolio_optimization.contracts import (
     OptimizationError,
     RegimeStatus,
@@ -20,12 +20,15 @@ from portfolio_optimization.contracts import (
     one_way_turnover,
 )
 from portfolio_optimization.service import (
+    HeldWeights,
     PortfolioRun,
     Strategy,
     accepted_portfolios,
     current_holdings,
+    run_portfolio,
 )
 from regime_detection.service import WalkForwardConfig
+from risk_engine.account import AccountHistory
 from tests.unit.test_portfolio_artifacts import AS_OF, BEST, _problem, _record
 
 SESSIONS = tuple(AS_OF + timedelta(days=day) for day in range(5))
@@ -89,6 +92,78 @@ def test_holdings_are_unknown_while_a_portfolio_is_not_judged() -> None:
         next(bought)
 
 
+def _start(
+    monkeypatch: pytest.MonkeyPatch,
+    held_weights: HeldWeights | None,
+    accepted: bool | None = True,
+) -> np.ndarray | None:
+    """The holdings that a run in session 4 starts from, after a portfolio of session 3."""
+
+    panel = Mock(sessions=SESSIONS, instrument_ids=(7, 3), values=_panel().values)
+    strategy = Mock(calibrate=Mock(return_value=Mock(panel=panel)))
+    repository = Mock(
+        runs_after=Mock(return_value={"last": SESSIONS[3]}),
+        load=Mock(return_value=_record(as_of=SESSIONS[3])),
+    )
+    # Stop as soon as the problem is built: nothing is solved or stored.
+    build = Mock(side_effect=InterruptedError)
+    monkeypatch.setattr(service, "PortfolioRepository", Mock(return_value=repository))
+    monkeypatch.setattr(service, "build_problem", build)
+    with pytest.raises(InterruptedError):
+        run_portfolio(
+            Mock(),
+            strategy,
+            as_of=SESSIONS[4],
+            is_accepted=lambda _: accepted,
+            held_weights=held_weights,
+        )
+    holdings: np.ndarray | None = build.call_args.args[2]
+    return holdings
+
+
+def test_a_run_starts_from_the_account_and_not_from_the_last_accepted_portfolio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last accepted portfolio, 62.5% and 37.5%, was bought only in part."""
+
+    real = np.array([0.2, 0.1])
+    held_weights = Mock(return_value=real)
+    assert _start(monkeypatch, held_weights) is real
+    held_weights.assert_called_once_with(SESSIONS[4], (7, 3))
+    # An account that holds nothing, for example after a liquidation, starts from nothing.
+    assert _start(monkeypatch, lambda *_: None) is None
+    # Without an account the portfolio counts as bought, as the evaluations assume.
+    np.testing.assert_array_equal(_start(monkeypatch, None), BEST)
+
+
+def test_a_portfolio_that_is_not_judged_blocks_the_next_one_with_an_account_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError, match="has not been judged"):
+        _start(monkeypatch, lambda *_: BEST, accepted=None)
+
+
+def _account(session: datetime) -> AccountHistory:
+    return AccountHistory((session,), np.array([1000.0]), {3: 250.0, 7: 600.0}, 150.0)
+
+
+def test_command_reads_the_holdings_at_the_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    read = Mock(return_value=_account(AS_OF))
+    monkeypatch.setattr(cli, "read_account", read)
+    engine = Mock()
+    held = cli._held_weights(engine, AS_OF, (7, 3))
+    read.assert_called_once_with(engine, AS_OF)
+    np.testing.assert_array_equal(held, [0.6, 0.25])
+    read.return_value = None
+    assert cli._held_weights(engine, AS_OF, (7, 3)) is None
+
+
+def test_command_stops_if_the_account_is_not_settled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "read_account", lambda *_: _account(AS_OF - timedelta(days=1)))
+    with pytest.raises(ValueError, match="run `python -m execution_engine settle` first"):
+        cli._held_weights(Mock(), AS_OF, (7, 3))
+
+
 def _install(
     monkeypatch: pytest.MonkeyPatch, outcome: PortfolioRun | Exception
 ) -> tuple[Mock, Mock, Settings]:
@@ -118,9 +193,19 @@ def test_command_runs_the_configured_strategy_and_prints_it(
     assert cli.main(["--as-of", "2026-12-04T16:00:00-05:00"]) == 0
     decisions.assert_called_once_with(engine)
     strategy = run.call_args.args[1]
+    held_weights = run.call_args.kwargs["held_weights"]
     run.assert_called_once_with(
-        engine, strategy, as_of=AS_OF, is_accepted=decisions.return_value.is_accepted
+        engine,
+        strategy,
+        as_of=AS_OF,
+        is_accepted=decisions.return_value.is_accepted,
+        held_weights=held_weights,
     )
+    # The command always starts from the account, here one that was never opened.
+    read = Mock(return_value=None)
+    monkeypatch.setattr(cli, "read_account", read)
+    assert held_weights(AS_OF, (7, 3)) is None
+    read.assert_called_once_with(engine, AS_OF)
     regime = settings.regime_detection
     assert replace(strategy, calendar=None) == Strategy(
         symbols=("TLT", "SPY"),

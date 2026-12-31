@@ -19,7 +19,7 @@ from monte_carlo.calibration import RETURN_FEATURE
 from portfolio_optimization import cli, service
 from portfolio_optimization.contracts import FloatArray, OptimizationError, RegimeStatus
 from portfolio_optimization.persistence import PortfolioRepository
-from portfolio_optimization.service import PortfolioRun, Strategy, run_portfolio
+from portfolio_optimization.service import HeldWeights, PortfolioRun, Strategy, run_portfolio
 from portfolio_optimization.tables import portfolio_runs, portfolio_weights
 from tests.integration.test_stage3_materialization import SESSIONS
 from tests.integration.test_stage5_calibration import TWO_STATES, _bar_end, _materialize, _seed
@@ -52,7 +52,9 @@ def _store_returns(
     )
 
 
-def _run(engine: Engine, session: int, **changes: object) -> PortfolioRun:
+def _run(
+    engine: Engine, session: int, held_weights: HeldWeights | None = None, **changes: object
+) -> PortfolioRun:
     """Every portfolio counts as accepted here. Vetoes have their own tests in Stage 7."""
 
     strategy = Strategy(
@@ -66,7 +68,13 @@ def _run(engine: Engine, session: int, **changes: object) -> PortfolioRun:
         min_state_sessions=5,
         max_label_drift=10,
     )
-    return run_portfolio(engine, strategy, as_of=_bar_end(session), is_accepted=lambda _: True)
+    return run_portfolio(
+        engine,
+        strategy,
+        as_of=_bar_end(session),
+        is_accepted=lambda _: True,
+        held_weights=held_weights,
+    )
 
 
 def test_each_portfolio_starts_from_the_one_before(
@@ -124,6 +132,36 @@ def test_each_portfolio_starts_from_the_one_before(
     assert other.created and other.previous_as_of is None
     assert other.record.regimes == RegimeStatus()
     assert other.record.calibration_config["regime_conditioning"] is False
+
+
+def test_portfolios_start_from_what_the_account_holds(clean_engine: Engine) -> None:
+    ids = _instruments(clean_engine, "SPY", "TLT", "USO")
+    returns = np.random.default_rng(2).normal(0, 0.01, (200, 3))
+    _store_returns(clean_engine, ids, [_bar_end(session) for session in range(1, 201)], returns)
+    first = _run(clean_engine, 160, lambda *_: None, regime_effect="none")
+    assert first.record.problem.previous_weights is None
+
+    # Only a part was bought, so 60% is still cash. The accepted portfolio does not matter.
+    asked: list[tuple[datetime, tuple[int, ...]]] = []
+
+    def held_weights(cutoff: datetime, instrument_ids: tuple[int, ...]) -> FloatArray:
+        asked.append((cutoff, instrument_ids))
+        return np.array([0.3, 0.1, 0.0])
+
+    second = _run(clean_engine, 180, held_weights, regime_effect="none")
+    assert asked == [(_bar_end(180), ids)]
+    assert second.created and second.previous_as_of == _bar_end(160)
+    # Every asset is bought from cash up to a third, so half of 0.6 is the one-way turnover.
+    np.testing.assert_allclose(second.record.target.weights, 1 / 3, atol=1e-6)
+    assert second.record.target.turnover == pytest.approx(0.3, abs=1e-6)
+    stored = PortfolioRepository(clean_engine).load(second.record.portfolio_key)
+    assert stored.problem.previous_weights is not None
+    assert stored.problem.previous_weights.tolist() == [0.3, 0.1, 0.0]
+
+    # The same account gives the same run, and another one cannot replace it.
+    assert not _run(clean_engine, 180, held_weights, regime_effect="none").created
+    with pytest.raises(ValueError, match="made from other data or holdings"):
+        _run(clean_engine, 180, lambda *_: None, regime_effect="none")
 
 
 def _failed_solve(_problem: object) -> None:

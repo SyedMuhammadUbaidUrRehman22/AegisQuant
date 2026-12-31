@@ -119,7 +119,7 @@ def test_every_input_changes_the_key(changes: dict[str, Any], same_family: bool)
     assert (changed.family_key == base.family_key) is same_family
 
 
-@pytest.mark.parametrize("previous", [None, np.array([1 / 3, 2 / 3])])
+@pytest.mark.parametrize("previous", [None, np.array([1 / 3, 2 / 3]), np.array([0.1, 0.7])])
 def test_problem_survives_json_bit_for_bit(previous: np.ndarray | None) -> None:
     problem = _problem(
         expected_returns=np.array([0.1 + 0.2, -0.0]) / 100, previous_weights=previous

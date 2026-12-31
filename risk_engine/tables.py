@@ -1,4 +1,4 @@
-"""SQLAlchemy metadata for Stage 7 risk decisions and kill switch events."""
+"""SQLAlchemy metadata for risk decisions, kill switch events and the trading state."""
 
 from typing import get_args
 
@@ -20,9 +20,10 @@ from sqlalchemy import (
 from data_pipeline.schema.tables import metadata
 from portfolio_optimization.tables import portfolio_runs
 from risk_engine.contracts import Method, Outcome, Result, Rule
+from risk_engine.trading_state import BY_A_PERSON, Cause, State
 
 
-def _one_of(column: str, names: tuple[str, ...]) -> str:
+def one_of(column: str, names: tuple[str, ...]) -> str:
     """Only names of the contract are allowed. Adding one there needs a new migration."""
 
     return f"{column} IN ({', '.join(repr(name) for name in names)})"
@@ -47,7 +48,7 @@ risk_decisions = Table(
     CheckConstraint("decision_key ~ '^[0-9a-f]{64}$'", name="decision_key_format"),
     CheckConstraint("engine_version > 0", name="version_positive"),
     CheckConstraint("json_typeof(settings) = 'object'", name="settings_object"),
-    CheckConstraint(_one_of("outcome", get_args(Outcome)), name="outcome_known"),
+    CheckConstraint(one_of("outcome", get_args(Outcome)), name="outcome_known"),
 )
 
 risk_measures = Table(
@@ -66,7 +67,7 @@ risk_measures = Table(
     Column("cvar", Float(precision=53), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("holdings IN ('proposed', 'held')", name="holdings_known"),
-    CheckConstraint(_one_of("method", get_args(Method)), name="method_known"),
+    CheckConstraint(one_of("method", get_args(Method)), name="method_known"),
     CheckConstraint("horizon_sessions > 0", name="horizon_positive"),
     # PostgreSQL orders NaN above every number, so the upper bounds also reject NaN.
     CheckConstraint("var > -1 AND var < 1 AND cvar > -1 AND cvar < 1", name="loss_range"),
@@ -91,8 +92,8 @@ risk_checks = Table(
     Column("reason", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("position >= 0", name="position_nonnegative"),
-    CheckConstraint(_one_of("rule", get_args(Rule)), name="rule_known"),
-    CheckConstraint(_one_of("result", get_args(Result)), name="result_known"),
+    CheckConstraint(one_of("rule", get_args(Rule)), name="rule_known"),
+    CheckConstraint(one_of("result", get_args(Result)), name="result_known"),
     CheckConstraint("length(btrim(subject)) > 0", name="subject_nonblank"),
     CheckConstraint("length(btrim(reason)) > 0", name="reason_nonblank"),
     CheckConstraint(
@@ -146,4 +147,35 @@ kill_switch_resets = Table(
     CheckConstraint("reset_key ~ '^[0-9a-f]{64}$'", name="reset_key_format"),
     CheckConstraint("length(btrim(person)) > 0", name="person_nonblank"),
     CheckConstraint("length(btrim(reason)) > 0", name="reason_nonblank"),
+)
+
+trading_state_events = Table(
+    "trading_state_events",
+    metadata,
+    # A trigger demands the next position and a change that TRANSITIONS allows.
+    Column("position", Integer, primary_key=True, autoincrement=False),
+    Column("state", String(16), nullable=False),
+    Column("cause", String(32), nullable=False),
+    Column("session", DateTime(timezone=True), nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("person", Text, nullable=True),
+    Column(
+        "trip_key",
+        String(64),
+        ForeignKey(kill_switch_trips.c.trip_key, ondelete="RESTRICT"),
+        nullable=True,
+    ),
+    Column("event_key", String(64), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("position >= 0", name="position_nonnegative"),
+    CheckConstraint(one_of("state", get_args(State)), name="state_known"),
+    CheckConstraint(one_of("cause", get_args(Cause)), name="cause_known"),
+    CheckConstraint("length(btrim(reason)) > 0", name="reason_nonblank"),
+    CheckConstraint("length(btrim(person)) > 0", name="person_nonblank"),
+    CheckConstraint(
+        f"person IS NOT NULL OR NOT ({one_of('cause', tuple(sorted(BY_A_PERSON)))})",
+        name="person_present",
+    ),
+    CheckConstraint("cause <> 'kill_switch' OR trip_key IS NOT NULL", name="trip_present"),
+    CheckConstraint("event_key ~ '^[0-9a-f]{64}$'", name="event_key_format"),
 )

@@ -33,7 +33,7 @@ from risk_engine.contracts import RiskMeasure
 from risk_engine.evaluation import protocol
 from risk_engine.kill_switch import KillSwitch, Trip
 from risk_engine.limits import judge
-from risk_engine.persistence import RiskRepository
+from risk_engine.persistence import RiskRepository, TradingStateRepository
 from risk_engine.tables import (
     kill_switch_resets,
     kill_switch_trips,
@@ -113,6 +113,13 @@ def _reset(trip: TripRecord, day: int, **changes: Any) -> ResetRecord:
     return ResetRecord(trip, AS_OF + timedelta(days=day), **values)
 
 
+def _save_reset(engine: Engine, record: ResetRecord) -> bool:
+    """Store a reset without the conditions of a recovery, which have their own tests."""
+
+    with TradingStateRepository(engine).locked() as locked:
+        return locked.save_reset(record)
+
+
 def _without_indexes(engine: Engine) -> Engine:
     """Rows then come back as they lie in the table. An index would sort them by chance."""
 
@@ -121,8 +128,13 @@ def _without_indexes(engine: Engine) -> Engine:
 
 
 def _edit(engine: Engine, statement: Any) -> None:
+    """Change stored rows as only the owner of the table can: with the trigger switched off."""
+
+    table = statement.table.name
     with engine.begin() as connection:
+        connection.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER keep_rows"))
         connection.execute(statement)
+        connection.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER keep_rows"))
 
 
 @pytest.mark.parametrize(
@@ -294,10 +306,10 @@ def test_trips_and_resets_alternate(clean_engine: Engine) -> None:
         with pytest.raises(ValueError, match="already tripped on 2026-12-04 and is not reset"):
             repository.save_trip(other)
 
-    assert repository.save_reset(reset) is True
-    assert repository.save_reset(_reset(first, 7)) is False
+    assert _save_reset(clean_engine, reset) is True
+    assert _save_reset(clean_engine, _reset(first, 7)) is False
     with pytest.raises(ValueError, match=r"trip of 2026-12-04 was already reset by A\. Person"):
-        repository.save_reset(_reset(first, 7, person="B. Person"))
+        _save_reset(clean_engine, _reset(first, 7, person="B. Person"))
     for day in (-1, 7):
         with pytest.raises(ValueError, match="was reset on 2026-12-11, so a trip on"):
             repository.save_trip(_trip(day))
@@ -326,7 +338,7 @@ def test_strategies_have_separate_switches(clean_engine: Engine) -> None:
     repository.save_trip(trip)
     assert repository.latest_event(other, AS_OF) is None
     assert repository.save_trip(_trip(family_key=other)) is True
-    repository.save_reset(_reset(trip, 0))
+    _save_reset(clean_engine, _reset(trip, 0))
     assert repository.latest_event(STRATEGY, AS_OF) == _reset(trip, 0)
     assert repository.latest_event(other, AS_OF) == _trip(family_key=other)
 
@@ -340,15 +352,15 @@ def test_the_trips_of_all_strategies_are_open_until_they_are_reset(clean_engine:
         repository.save_trip(trip)
     for day in range(-1, 6):
         assert repository.open_trips(AS_OF + timedelta(days=day)) == trips[: day + 1]
-    repository.save_reset(_reset(trips[5], 6))
-    repository.save_reset(_reset(trips[0], 8))
+    _save_reset(clean_engine, _reset(trips[5], 6))
+    _save_reset(clean_engine, _reset(trips[0], 8))
     for day, still_open in ((5, trips), (6, trips[:5]), (7, trips[:5]), (8, trips[1:5])):
         assert repository.open_trips(AS_OF + timedelta(days=day)) == still_open
 
 
 def test_a_reset_needs_a_stored_trip(clean_engine: Engine) -> None:
     with pytest.raises(IntegrityError, match="fk_kill_switch_resets_trip_key"):
-        RiskRepository(clean_engine).save_reset(_reset(_trip(), 1))
+        _save_reset(clean_engine, _reset(_trip(), 1))
 
 
 def test_an_open_trip_blocks_even_if_a_later_one_was_reset(clean_engine: Engine) -> None:
@@ -356,7 +368,7 @@ def test_an_open_trip_blocks_even_if_a_later_one_was_reset(clean_engine: Engine)
 
     repository, late = RiskRepository(clean_engine), _trip(5)
     repository.save_trip(late)
-    repository.save_reset(_reset(late, 6))
+    _save_reset(clean_engine, _reset(late, 6))
     early = _trip(1)
     values = {"trip_key": early.trip_key, "session": early.session}
     copied = ["family_key", "engine_version", "drawdown", "max_drawdown", "data_hash"]
@@ -364,7 +376,7 @@ def test_an_open_trip_blocks_even_if_a_later_one_was_reset(clean_engine: Engine)
         row = connection.execute(select(*(kill_switch_trips.c[name] for name in copied))).one()
         connection.execute(insert(kill_switch_trips).values(**values, **row._mapping))
     assert repository.latest_event(STRATEGY, AS_OF + timedelta(days=9)) == early
-    repository.save_reset(_reset(early, 8))
+    _save_reset(clean_engine, _reset(early, 8))
     # The early trip was stored last, but the latest event is still the later one.
     repository = RiskRepository(_without_indexes(clean_engine))
     assert repository.latest_event(STRATEGY, AS_OF + timedelta(days=9)) == _reset(late, 6)
@@ -392,7 +404,7 @@ def test_edited_events_are_refused(
     repository, trip = RiskRepository(clean_engine), _trip()
     repository.save_trip(trip)
     if table is kill_switch_resets:  # A reset would notice an edited trip, so test it without one.
-        repository.save_reset(_reset(trip, 7))
+        _save_reset(clean_engine, _reset(trip, 7))
     _edit(clean_engine, update(table).values(values))
     with pytest.raises(ValueError, match=r"does not match its identity|is invalid"):
         repository.latest_event(STRATEGY, AS_OF + timedelta(days=9))
@@ -443,7 +455,7 @@ def test_database_rejects_invalid_rows(
     repository.save_decision(_judge(_portfolio(clean_engine), held=(), proposed=PROPOSED[:1]))
     repository.save_trip(_trip())
     if table is not kill_switch_trips:  # A trip with a reset cannot change its key at all.
-        repository.save_reset(_reset(_trip(), 7))
+        _save_reset(clean_engine, _reset(_trip(), 7))
     edit = update(table).values(values)
     if table is risk_checks:
         edit = edit.where(table.c.rule == "instrument_weight")
@@ -463,10 +475,30 @@ def test_what_was_judged_or_reset_cannot_be_deleted(clean_engine: Engine) -> Non
     repository = RiskRepository(clean_engine)
     repository.save_decision(_judge(_portfolio(clean_engine)))
     repository.save_trip(_trip())
-    repository.save_reset(_reset(_trip(), 7))
-    for table in (portfolio_runs, risk_decisions, kill_switch_trips):
-        with pytest.raises(IntegrityError):
+    _save_reset(clean_engine, _reset(_trip(), 7))
+    with pytest.raises(IntegrityError), clean_engine.begin() as connection:
+        connection.execute(portfolio_runs.delete())
+    # The foreign keys refuse it even without the trigger.
+    for table in (risk_decisions, kill_switch_trips):
+        with pytest.raises(IntegrityError, match="violates foreign key constraint"):
             _edit(clean_engine, table.delete())
+
+
+@pytest.mark.parametrize("table", TABLES.values(), ids=TABLES)
+def test_no_row_can_be_changed_or_deleted(clean_engine: Engine, table: Table) -> None:
+    repository = RiskRepository(clean_engine)
+    repository.save_decision(_judge(_portfolio(clean_engine)))
+    repository.save_trip(_trip())
+    _save_reset(clean_engine, _reset(_trip(), 7))
+    stored = _count(clean_engine, table)
+    assert stored > 0
+    for statement in (update(table).values(created_at=AS_OF), table.delete()):
+        with (
+            pytest.raises(IntegrityError, match=f"rows of {table.name} are only added"),
+            clean_engine.begin() as connection,
+        ):
+            connection.execute(statement)
+    assert _count(clean_engine, table) == stored
 
 
 def test_the_rule_on_changed_data_survives_a_downgrade(clean_engine: Engine) -> None:
@@ -479,8 +511,11 @@ def test_the_rule_on_changed_data_survives_a_downgrade(clean_engine: Engine) -> 
     try:
         command.downgrade(configuration, "20261228_09")
         assert repository.load_decision(portfolio.portfolio_key).decision == record.decision
-        with pytest.raises(IntegrityError, match="ck_risk_checks_rule_known"):
-            _edit(clean_engine, update(risk_checks).values(rule="input_data"))
+        with (
+            pytest.raises(IntegrityError, match="ck_risk_checks_rule_known"),
+            clean_engine.begin() as connection,
+        ):
+            connection.execute(update(risk_checks).values(rule="input_data"))
     finally:
         command.upgrade(configuration, "head")
     assert repository.load_decision(portfolio.portfolio_key).decision == record.decision

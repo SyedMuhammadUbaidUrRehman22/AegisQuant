@@ -31,7 +31,7 @@ problem. Every load checks that they still do.
 
 `family_key` hashes the optimizer, instruments, settings and calibration configuration only. It
 stands for one strategy: its runs differ only in date, data and holdings. A changed setting, ETF
-list or regime configuration makes another strategy, which holds nothing yet.
+list or regime configuration makes another strategy. All strategies trade in the same account.
 
 ## Tables
 
@@ -44,7 +44,7 @@ list or regime configuration makes another strategy, which holds nothing yet.
 | `optimizer_name` | `VARCHAR(64)` | no | `mean_variance`; nonempty. |
 | `optimizer_version` | `INTEGER` | no | Positive; raise it when a change to the code changes the weights. |
 | `instrument_ids` | `BIGINT[]` | no | Instruments in the order of the problem's arrays. Arrays cannot carry a foreign key; the weights do. |
-| `problem` | `JSON` | no | `expected_returns`, `covariance`, `risk_aversion`, `max_weight`, `cost_per_side` and `previous_weights` (null for a first portfolio). `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
+| `problem` | `JSON` | no | `expected_returns`, `covariance`, `risk_aversion`, `max_weight`, `cost_per_side` and `previous_weights`: the share of each ETF in the simulated account at `as_of`. They sum to less than one if there is cash, and are null if nothing was held. `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
 | `settings` | `JSON` | no | The `portfolio_optimization` settings. |
 | `calibration_config` | `JSON` | no | How Stage 5's risk estimate was made. |
 | `input_hash` | `VARCHAR(64)` | no | SHA-256 of the returns' hash with the serving regime model's key, with the fallback reason, or with `regime-free`. |
@@ -53,8 +53,8 @@ list or regime configuration makes another strategy, which holds nothing yet.
 | `fallback_reason` | `TEXT` | yes | Why requested regimes could not be used; null otherwise. |
 | `regime_signal_age_sessions` | `INTEGER` | yes | Sessions since the latest regime probability; 0 when regimes were used. |
 | `regime_model_age_sessions` | `INTEGER` | yes | Sessions since the model behind it was trained. Above 63 with a current signal means that a quarterly refit failed. |
-| `cash_weight` | `DOUBLE PRECISION` | no | What rounding leaves uninvested, at most 0.000001. Not a cash position: Stage 8 must not trade it. |
-| `turnover` | `DOUBLE PRECISION` | yes | Share of the portfolio replaced, one-way, measured from `previous_weights`; null for a first portfolio. |
+| `cash_weight` | `DOUBLE PRECISION` | no | What rounding leaves uninvested, at most 0.000001. Not a cash position, and never traded. |
+| `turnover` | `DOUBLE PRECISION` | yes | Share of the portfolio replaced, one-way, measured from `previous_weights`. What is bought from cash counts half, because nothing is sold for it. Null if nothing was held. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time (`now()`). |
 
 Both ages are null when regimes were switched off or have no history.
@@ -103,9 +103,10 @@ A record can only be created with the best weights its problem allows, up to rou
 a failed solve is therefore refused before it reaches the database. `load` makes the same check and
 recomputes both keys, so an edited row raises.
 
-`python -m portfolio_optimization` adds two rules, because each portfolio starts from the last one
-that Stage 7 accepted:
+`python -m portfolio_optimization` adds three rules, because each portfolio starts from what the
+simulated account holds:
 
+- **Settled:** a date is refused if the account is open but not settled up to it.
 - **In order:** an earlier date, or a stored date whose data has changed since, is refused.
 - **Judged:** a new date is refused while an earlier portfolio of the strategy has no decision in
   `risk_decisions`.

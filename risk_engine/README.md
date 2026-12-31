@@ -1,43 +1,55 @@
 # Risk Engine
 
-Stage 7 judges every portfolio that Stage 6 stores and can veto it. A kill switch blocks new
-portfolios after a deep loss, until a person resets it.
+Stage 7 judges every portfolio that Stage 6 stores and can veto it. A kill switch halts trading
+after a deep loss, until a person decides that it may go on and every condition is met.
 
 ```bash
 python -m risk_engine monitor --as-of 2026-09-04T21:00:00Z
 python -m portfolio_optimization --as-of 2026-09-04T21:00:00Z
 python -m risk_engine check --as-of 2026-09-04T21:00:00Z
-python -m risk_engine reset --as-of 2026-09-04T21:00:00Z --person "A. Person" --reason "Reviewed"
+python -m risk_engine reset --as-of 2026-09-04T21:00:00Z --person "A. Person" --reason "Reviewed" \
+  --confirm "RESUME TRADING"
 ```
 
 | Command | Run it | What it does | Exit code 1 |
 | --- | --- | --- | --- |
-| `monitor` | every day, once the new returns are stored | shows what is held and how far it has fallen, and trips the kill switch | while the switch blocks |
+| `monitor` | every day, after `python -m execution_engine settle` | shows what the account holds, how far it has fallen and the trading state, trips the kill switch, and then cancels the open orders that it forbids | while trading is blocked |
 | `check` | after each new portfolio | judges the portfolio and stores the decision | for a veto |
-| `reset` | once a person has reviewed the loss | ends the block | only for an error |
+| `reset` | once the cause of a halt is gone | lets trading go on, if every condition is met | if one is not met |
 
 Each one prints a line of JSON. Breaches and warnings are also logged, with the measured value, the
 limit and the reason. A command that cannot do its work prints no JSON and stops with an error,
-which is exit code 1 too.
+which is exit code 1 too. A missing or misspelled option is exit code 2.
 
 - **Veto:** the portfolio is never bought, and the next one starts from the current holdings. A
   decision is final.
-- **Order:** judge each portfolio before you optimize the next date. Stage 6 and `monitor` stop
-  until then, because they cannot know what the strategy holds.
+- **What is held** is the real, simulated account of the
+  [execution engine](../execution_engine/README.md), with its cash. It must be settled up to the
+  same close. Otherwise all three commands stop, because nobody knows what it holds. Before the
+  account is opened, nothing is held.
+- **Order:** judge each portfolio before you optimize the next date. Stage 6 stops until then.
 - **Changed data:** judge a portfolio before the next ingestion. If a return changed in between, the
   portfolio is vetoed, and the strategy waits for its next date.
-- **Kill switch:** it trips at the first close at which the holdings are more than 15% below their
-  peak. `monitor` and `check` follow every close since the first purchase or the last reset, so they
-  find a loss even if nothing ran on that day. Nothing is sold.
-- **All strategies:** a trip blocks the portfolios of every strategy. Otherwise changing one setting
-  would be a way around it.
-- **Reset:** look at `monitor` first, because it shows how large the loss is by now. The name and
-  the reason are stored for good, but nothing proves the name until there are logins (Stage 10).
-  From the reset on, drawdown is counted anew, and old vetoes stay.
-- **Several trips:** if several strategies have tripped, each trip needs its own reset. Choose one
-  with `--trip` and its `trip_key` from `monitor`.
-- **Execution:** Stage 8 must call `require_accepted` in `service.py` before it trades a portfolio.
-  It raises unless the portfolio was accepted.
+- **Kill switch:** it trips at the first close at which the account is more than 15% below its peak.
+  Every close since the account was opened or last reset is followed, so a loss is found even if
+  nothing ran on that day. `settle` follows it too, before the next session can fill an order.
+- **A trip sells nothing.** It halts trading and vetoes every new portfolio. The next `settle`
+  cancels the open orders of the last one. What a person can do then is described in the
+  [execution engine](../execution_engine/README.md).
+- **All strategies** trade in the same account, so a trip blocks them all. Changing a setting is no
+  way around it.
+- **Recovery:** `reset` ends every halt, whether the kill switch, a person, a liquidation or books
+  that differ caused it. Use the last settled close as the date. These conditions must be met:
+  - Each open trip is resolved: the drawdown is back at 15% or below, or the one-day VaR of the
+    account is at most 1.25%. The second way is needed because a drawdown never recovers after a
+    full sale. It is also the only way for a trip from before the account was opened.
+  - What is held is within the limits on VaR, weights and regimes.
+  - Our books match the broker's, and no emergency liquidation is running. No command repairs
+    books that differ.
+- **If a condition is not met,** nothing changes, and `reset` lists each one with its reason.
+- **After a recovery,** drawdown is counted anew, so the account can fall another 15% before the
+  next trip. All open trips are reset at once. Old vetoes stay. The name and the reason are stored
+  for good, but nothing proves the name until there are logins (Stage 10).
 
 ```bash
 python -m risk_engine.evaluation
@@ -63,14 +75,21 @@ The parts:
   value, the limit and a reason that a person can read.
 - **`kill_switch.py`** follows the value of the holdings from close to close. It trips when the
   drawdown is above its limit, and only a reset ends the block.
-- **`artifacts.py`, `persistence.py`** (migrations `20261228_09` and `20261228_10`) store each
-  decision and each kill switch event once. A decision is final, a trip can be reset only once, and
-  reading an edited row raises.
-- **`service.py`, `cli.py`** join these for one date. What the strategy holds follows from its
-  accepted portfolios, prices and trading costs.
+- **`account.py`** says what this package needs to know about the account: its value at every close,
+  its positions and its cash.
+- **`trading_state.py`** has the three states `active`, `halted` and `liquidating`, and what leads
+  from one to another. **`recovery.py`** has the conditions of a recovery.
+- **`exposure.py`** measures the risk in dollars and checks that a sale can only lower it.
+- **`artifacts.py`, `persistence.py`** (migrations `20261228_09`, `20261228_10`, `20261231_11`)
+  store each decision and each kill switch event once, and the log of the trading state. A
+  decision is final and a trip can be reset only once. The database refuses to change or delete
+  these rows, and reading an edited one raises.
+- **`service.py`, `cli.py`** join these for one date. Only the evaluation assumes that every
+  accepted portfolio was bought in full.
 - **`evaluation/`** follows the protocol. `protocol.py` locks its dates, limits and numbers,
   `coverage.py` compares the VaR of each close with the next loss, `replay.py` follows a strategy
   with or without the engine, and `report.py` runs everything.
 
-Tables: [`docs/stage_7_data_dictionary.md`](../docs/stage_7_data_dictionary.md). The limits are in
-the `risk_engine` section of `config/base.yaml`.
+Tables: [`docs/stage_7_data_dictionary.md`](../docs/stage_7_data_dictionary.md), and
+[`docs/stage_8_data_dictionary.md`](../docs/stage_8_data_dictionary.md) for the trading state. The
+limits are in the `risk_engine` section of `config/base.yaml`.

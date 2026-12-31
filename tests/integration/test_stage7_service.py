@@ -38,6 +38,7 @@ from tests.integration.test_stage3_materialization import SESSIONS
 from tests.integration.test_stage5_calibration import TWO_STATES, _bar_end, _materialize, _seed
 from tests.integration.test_stage5_scenarios import _count, _instruments
 from tests.integration.test_stage6_service import _store_returns
+from tests.integration.test_stage7_decisions import _save_reset
 
 pytestmark = pytest.mark.database
 SETTINGS = load_settings("dev", environ={})
@@ -262,7 +263,7 @@ def test_a_tripped_kill_switch_blocks_everything_until_a_person_resets_it(
     assert caplog.text.count(f"risk.kill_switch_tripped session={trip.session.date()}") == 1
 
     # After the reset, only the strategy that tripped counts from there.
-    risk.save_reset(ResetRecord(trip, _bar_end(212), "A. Person", "Losses reviewed"))
+    _save_reset(clean_engine, ResetRecord(trip, _bar_end(212), "A. Person", "Losses reviewed"))
     after = _decide(clean_engine, strategy, 230)
     assert after.outcome == "accepted"
     drifted = first.target.weights * np.exp(returns[161:212].sum(axis=0))

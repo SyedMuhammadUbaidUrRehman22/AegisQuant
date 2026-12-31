@@ -1,8 +1,10 @@
 # Stage 7 Risk Decision and Kill Switch Contract
 
 Schema revisions: `20261228_09` (revises `20261228_08`) creates the tables, and `20261228_10` adds
-the rule `input_data`. Table metadata: `risk_engine/tables.py`. Identities:
-`risk_engine/artifacts.py`. Writer and point-in-time reader: `risk_engine/persistence.py`.
+the rule `input_data`. The trading state is in the
+[Stage 8 data dictionary](stage_8_data_dictionary.md). Table metadata: `risk_engine/tables.py`.
+Identities: `risk_engine/artifacts.py`. Writer and point-in-time reader:
+`risk_engine/persistence.py`.
 
 Stage 7 stores one decision per Stage 6 portfolio, accepted or vetoed, with the risk it measured and
 every rule it checked. It also stores each trip of a kill switch and each reset. Rows are only
@@ -33,7 +35,7 @@ recomputes the key and the outcome, so an edited row raises.
 | --- | --- | --- | --- |
 | `portfolio_key` | `VARCHAR(64)` | no | The judged portfolio. As the primary key, it allows one decision only. |
 | `decision_key` | `VARCHAR(64)` | no | Identity described above. |
-| `engine_version` | `INTEGER` | no | Positive; raise it when a change to the code changes a decision or a trip. Version 2 added the rule `input_data`. Decisions of version 1 lack it and are refused on reading. |
+| `engine_version` | `INTEGER` | no | Positive; raise it when a change to the code changes a decision or a trip. Version 2 added the rule `input_data`. Decisions of version 1 lack it and are refused on reading. From version 3 on, the real account decides what is held. |
 | `settings` | `JSON` | no | Everything configured that the decision depends on: the `risk_engine` section, the `refit_interval_sessions` of the regime model and the `simulation` behind the Monte Carlo figures. `JSON`, not `JSONB`, because `JSONB` rewrites some numbers and would break recomputing the key. |
 | `outcome` | `VARCHAR(32)` | no | `accepted`, `accepted_reducing_risk` (the VaR is above its limit, but VaR and CVaR are both below those of the current holdings) or `vetoed`. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time (`now()`). |
@@ -52,7 +54,7 @@ A decision is made for the close in the portfolio's `as_of`, which is stored in 
 | Column | Type | Null | Meaning |
 | --- | --- | --- | --- |
 | `portfolio_key` | `VARCHAR(64)` | no | The decision. |
-| `holdings` | `VARCHAR(16)` | no | `proposed`: the judged weights. `held`: the current holdings at the same close; there are no such rows before the first purchase. |
+| `holdings` | `VARCHAR(16)` | no | `proposed`: the judged weights. `held`: the current holdings at the same close; there are no such rows if nothing is held. |
 | `method` | `VARCHAR(32)` | no | `scaled_historical` decides. `historical`, `parametric` and `monte_carlo` only inform. |
 | `horizon_sessions` | `INTEGER` | no | Length of the period that the loss covers. Only one session decides. |
 | `var` | `DOUBLE PRECISION` | no | Loss exceeded with a probability of one minus the `confidence` in the settings. |
@@ -105,18 +107,18 @@ ORDER BY position;
 | Column | Type | Null | Meaning |
 | --- | --- | --- | --- |
 | `trip_key` | `VARCHAR(64)` | no | Primary key; identity described above. |
-| `family_key` | `VARCHAR(64)` | no | The strategy, as in `portfolio_runs`. It is not unique there, so it cannot be a foreign key. |
+| `family_key` | `VARCHAR(64)` | no | The simulated account, under its own key (`ACCOUNT_KEY` in `risk_engine/account.py`). Trips from before Stage 8 have the key of a strategy, as in `portfolio_runs`. It is not unique there, so it cannot be a foreign key. |
 | `engine_version` | `INTEGER` | no | As in `risk_decisions`. |
 | `session` | `TIMESTAMPTZ` | no | The first close at which the drawdown was above its limit. |
 | `drawdown` | `DOUBLE PRECISION` | no | Fall from the peak at that close, after costs. |
 | `max_drawdown` | `DOUBLE PRECISION` | no | The limit that was broken. |
-| `data_hash` | `VARCHAR(64)` | no | SHA-256 of the returns that the drawdown was computed from: those from the cutoff of the first accepted portfolio to the trip. |
+| `data_hash` | `VARCHAR(64)` | no | SHA-256 of what the drawdown was computed from. For the account: every close and value from its opening to the trip. For a strategy: the returns from the cutoff of its first accepted portfolio to the trip. |
 | `created_at` | `TIMESTAMPTZ` | no | Insert time, which can be later than `session` if nothing ran in between. |
 
 | Name | Definition |
 | --- | --- |
 | `pk_kill_switch_trips` | Primary key `(trip_key)`. |
-| `uq_kill_switch_trips_family_key_session` | One trip per strategy and close. Its index also serves the reads. |
+| `uq_kill_switch_trips_family_key_session` | One trip per account or strategy and close. Its index also serves the reads. |
 | `ck_kill_switch_trips_trip_key_format`, `..._family_key_format`, `..._data_hash_format` | Each matches `^[0-9a-f]{64}$`. |
 | `ck_kill_switch_trips_version_positive` | Version above zero. |
 | `ck_kill_switch_trips_drawdown_above_limit` | `drawdown` is above a positive `max_drawdown` and at most 1; also rejects `NaN`. |
@@ -141,57 +143,62 @@ ORDER BY position;
 
 ## Writes
 
-`python -m risk_engine check` writes decisions, `reset` writes resets, and both `check` and
-`monitor` write trips:
+`python -m risk_engine check` writes decisions and `reset` writes resets. All three commands write a
+trip if they find one, and so do `settle` and `submit` of `python -m execution_engine`:
 
-- **What is held** follows from the strategy's accepted portfolios. Each counts as traded in full at
-  the close after its `as_of`, and then moves with prices. A trade costs `cost_per_side` for each
-  sale and purchase, but the first purchase is free, as in Stage 6's evaluation.
-- **Drawdown** is computed again for every session since the first purchase or the last reset, so a
+- **What is held** is the simulated account of Stage 8, with its cash. Only the evaluation of
+  Stage 7 still assumes that every accepted portfolio is bought in full at the next close.
+- **Drawdown** is computed again for every session since the account was opened or last reset, so a
   trip is found even if nothing ran on that day. `check` stores it before it judges the portfolio.
 - **The data** must be those behind the portfolio's `input_hash`. Otherwise the portfolio is vetoed,
   and its risk is measured with the present data. Regimes that arrived later are no change for a
   portfolio that had to do without them.
-- **A reset** can end the trip of any strategy, also of one that is no longer configured. Its
-  `session` is the last close whose returns are known, so no loss is skipped unseen.
+- **A reset** is part of a recovery, whose conditions are in `risk_engine/recovery.py`. One recovery
+  resets all open trips, also those of strategies that are no longer configured, and makes the
+  trading state `active`, in one transaction. Its `session` is the last close of the account, so no
+  loss is skipped unseen.
 
 The rules of the repository:
 
 - `save_decision` writes a decision with its measures and checks in one transaction: either
   everything persists or nothing does. A decision is final. Saving the same one again adds nothing,
   and another one on the same portfolio raises.
-- `save_trip` refuses a trip while an earlier one is not reset, and a trip that is not after the last
-  reset. This is a check in the code and not a lock. If two runs at the same moment store different
-  trips, both block until both are reset.
-- `save_reset` needs a stored trip. A trip can be reset once; another reset of it raises.
+- `save_trip` refuses a trip while an earlier one with the same `family_key` is not reset, and a
+  trip that is not after the last reset. It locks the trading state first, so two runs at the same
+  moment cannot both store one. Once the account is open, the trip also adds an entry to the
+  trading state in the same transaction, so no trip is stored without stopping trading.
+- `save_reset` of the locked trading state is the only way to store a reset, and only a recovery
+  calls it. It needs a stored trip. A trip can be reset once; another reset of it raises.
 
 ## Reads
 
 - `load_decision(portfolio_key)` returns the decision, or raises `KeyError` if the portfolio has not
   been judged.
 - `is_accepted(portfolio_key)` returns `True`, `False` for a veto, or `None` if the portfolio has
-  not been judged. Stage 6 uses it to find what the strategy holds.
-- `latest_event(family_key, as_of)` returns what last happened to a strategy's switch, as known at
-  the close `as_of`. A reset means that drawdown is counted from its `session`. `None` means that
-  the switch has never tripped. Later events are never returned.
-- `open_trips(as_of)` returns the trips of all strategies that were not reset by `as_of`, oldest
-  first. While there is one, every portfolio of every strategy is vetoed.
+  not been judged. Stage 6 uses it to refuse a new date before the last portfolio was judged.
+- `latest_event(family_key, as_of)` returns what last happened to the switch of the account or of a
+  strategy, as known at the close `as_of`. A reset means that drawdown is counted from its
+  `session`. `None` means that the switch has never tripped. Later events are never returned.
+- `open_trips(as_of)` returns the trips of the account and of all strategies that were not reset by
+  `as_of`, oldest first. While there is one, every portfolio of every strategy is vetoed.
 
 ## Known limits
 
-- **Edits are noticed, not prevented.** The database allows an edit, but reading the row then raises.
-  This catches mistakes. It does not stop someone who also recomputes the key.
-- **Deleted rows.** Without its decision a portfolio counts as not judged, and without its reset a
-  switch stays tripped, so both block. A deleted trip that was not reset is not noticed on reading.
-- **Drawdown is counted per strategy.** Changing a setting of Stage 6 makes another strategy, which
-  holds nothing and starts without a drawdown. Only a trip that was already found blocks it too.
-- **Today's limit and prices reach back.** Drawdown is computed again from the first purchase or the
-  last reset. After lowering `max_drawdown` or correcting a price, a past loss can trip the switch.
+- **The owner of the database can do anything.** Since revision `20261231_11` a trigger refuses to
+  change or delete a row of these tables, also with plain SQL. Whoever may alter the tables can switch
+  it off. Reading an edited row then raises, unless its key was recomputed as well.
+- **Deleted rows,** if the trigger was off. Without its decision a portfolio counts as not judged, and
+  without its reset a switch stays tripped, so both block. A trip that halted trading cannot be
+  deleted, because the log of the trading state refers to it. The deletion of an older one is not
+  noticed on reading.
+- **Today's limit reaches back.** Drawdown is computed again from the opening of the account or the
+  last reset. After lowering `max_drawdown`, a past loss can trip the switch. A corrected price
+  cannot, because the values of the account are stored.
 - **Changed data cost a portfolio.** If a return changes between storing a portfolio and judging it,
   the portfolio is vetoed, however small the change is. Yahoo restates past prices at every
   dividend, so judge each portfolio before the next ingestion.
-- **Nobody is called.** A trip is stored, logged and shown by the exit code of `monitor`. Nothing
-  sends a message.
+- **Nobody is called.** A trip is stored, logged and shown by the exit codes of `monitor`,
+  `settle` and `status`. Nothing sends a message.
 
 ## Configuration
 
@@ -206,6 +213,7 @@ The `risk_engine` section of `config/base.yaml`. Instruments and lookback come f
 | `groups` | `equity` 0.75, `bond` 1.0, `commodity` 0.30 | Largest share of each group. Each ETF is in exactly one. |
 | `warn_drawdown` | `0.10` | Drawdown above which a warning is logged. |
 | `max_drawdown` | `0.15` | Drawdown above which the kill switch trips. |
+| `recovery_max_var` | `0.0125` | Largest one-day VaR at which a trip counts as resolved although the drawdown is still above `max_drawdown`. |
 | `max_signal_age_sessions` | `5` | Oldest regime signal that only warns. |
 | `max_missed_refits` | `1` | Missed refits of the regime model that only warn. |
 | `volatility_decay` | `0.94` | Weight that past volatility keeps each day in the deciding VaR. |

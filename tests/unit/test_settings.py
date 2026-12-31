@@ -1,5 +1,7 @@
 """Unit tests for layered Stage 0 configuration."""
 
+import math
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -7,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import make_url
 
 from config.settings import (
+    ExecutionEngineSettings,
     MonteCarloSettings,
     PortfolioOptimizationSettings,
     RegimeDetectionSettings,
@@ -276,6 +279,9 @@ def _group(max_weight: float, *symbols: str) -> dict[str, object]:
             "room for 70% of a portfolio",
         ),
         ({"groups": {}}, "room for 0% of a portfolio"),
+        ({"recovery_max_var": 0.0251}, "recovery_max_var must not be above max_var"),
+        ({"recovery_max_var": 1.25}, "less than or equal to 0.2"),
+        ({"recovery_max_var": 0}, "greater than 0"),
         ({"horizon_sessions": 21}, "Extra inputs are not permitted"),
     ],
 )
@@ -315,3 +321,70 @@ def test_the_var_needs_enough_past_days() -> None:
     payload["monte_carlo"]["lookback_sessions"] = 158
     with pytest.raises(ValidationError, match=r"98 past days are too few for a VaR at 0\.99"):
         Settings.model_validate(payload)
+
+
+def test_execution_engine_defaults_are_loaded_from_base() -> None:
+    """The curve covers one whole session, and a recovery needs clearly less risk than the limit."""
+
+    settings = load_settings("dev", environ={})
+    execution = settings.execution_engine
+
+    assert execution.starting_cash == Decimal(1_000_000)
+    assert execution.algorithm == "vwap"
+    assert len(execution.volume_curve) == 13
+    assert math.fsum(execution.volume_curve) == pytest.approx(1, abs=1e-12)
+    assert execution.liquidation.fraction == 1
+    assert execution.liquidation.max_participation > execution.max_participation
+    assert (settings.risk_engine.recovery_max_var, settings.risk_engine.max_var) == (0.0125, 0.025)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"starting_cash": 0}, "greater than 0"),
+        ({"starting_cash": "1000.001"}, "no more than 2 decimal places"),
+        ({"algorithm": "market"}, "'vwap', 'twap' or 'almgren_chriss'"),
+        ({"volume_curve": (0.5, 0.4)}, "positive shares that sum to 1"),
+        ({"volume_curve": (50, 50)}, "positive shares that sum to 1"),
+        ({"volume_curve": (1.2, -0.2)}, "positive shares that sum to 1"),
+        ({"volume_curve": (1.0, 0.0)}, "positive shares that sum to 1"),
+        ({"volume_curve": (float("nan"), 1.0)}, "finite number"),
+        ({"volume_curve": ()}, "at least 1 item"),
+        # Percent typed instead of decimals.
+        ({"max_participation": 10}, "less than or equal to 1"),
+        ({"cash_buffer": 0.5}, "less than or equal to 0.1"),
+        ({"half_spread": 0.02}, "less than or equal to 0.01"),
+        ({"half_spread": -0.0002}, "greater than or equal to 0"),
+        ({"temporary_impact": -1}, "greater than or equal to 0"),
+        ({"permanent_impact": float("inf")}, "finite number"),
+        ({"risk_aversion": 0}, "greater than 0"),
+        ({"liquidity_sessions": 1}, "greater than or equal to 2"),
+        ({"broker": "live"}, "Extra inputs are not permitted"),
+    ],
+)
+def test_execution_engine_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    payload = load_settings("dev", environ={}).execution_engine.model_dump() | override
+
+    with pytest.raises(ValidationError, match=message):
+        ExecutionEngineSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"fraction": 100}, "less than or equal to 1"),
+        ({"fraction": 0}, "greater than 0"),
+        ({"max_participation": 20}, "less than or equal to 1"),
+        ({"max_sessions": 0}, "greater than or equal to 1"),
+    ],
+)
+def test_liquidation_settings_reject_invalid_values(
+    override: dict[str, object], message: str
+) -> None:
+    payload = load_settings("dev", environ={}).execution_engine.model_dump()
+    payload["liquidation"] |= override
+
+    with pytest.raises(ValidationError, match=message):
+        ExecutionEngineSettings.model_validate(payload)

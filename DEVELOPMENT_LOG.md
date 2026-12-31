@@ -1881,3 +1881,34 @@ session during this audit. They were not changed or validated here.
   resets the switch is not proven until there are logins (Stage 10).
 - **Not verified.** `aegis_research` was not running. The evaluation ran on returns rebuilt from the
   raw price files in a separate PostgreSQL database, and their hash is that of Stage 6's results.
+
+## Stage 8 completion - 2026-12-31
+
+- **Scope.** A simulated account that starts with $1,000,000, orders with a stored approval, VWAP,
+  TWAP and Almgren-Chriss schedules, spread and impact costs, a trading state (`active`, `halted`,
+  `liquidating`), authorized risk reductions, an emergency liquidation and a controlled recovery
+  (migration `20261231_11`), and six commands. Stages 6 and 7 now work from what the account really
+  holds. The evaluation's dates, settings and single test were fixed before any order was simulated
+  on real prices.
+- **Kill switch.** A trip halts trading and cancels open orders, but sells nothing. Only a person can
+  start a liquidation. Trading goes on only after a typed confirmation, a resolved trigger (drawdown
+  at 15% or below, or a one-day VaR of at most 1.25%) and passed risk checks. This answers the open
+  question of Stage 7. `reset --trip` is gone: one recovery resets all open trips.
+- **No way around it.** Every order goes through `gate.py`, which locks the trading state. Database
+  triggers refuse an order that does not fit the state, and any change to a stored order, decision
+  or trip.
+- **Exit test.** Passed on PostgreSQL for all five points of the protocol.
+- **Costs.** 0.0336% of the dollars traded, between the published estimate of 0.0007% and the 0.05%
+  of Stage 6. 0.0200% of it is the assumed spread. With $10 million it is 0.063%, so Stage 6's
+  number holds only for a small account. The three schedules differ by 0.001 percentage points at
+  most.
+- **Crises.** In 2008, 2020 and 2022 a liquidation made the worst drawdown 0.8 to 9.5 percentage
+  points smaller than holding, and the return lower. So selling stays a decision of a person.
+- **Open.** A recovery also judges the weights of the old holdings, which nothing rebalances while
+  trading is halted. In the replay, one ETF at 25% to 28% of the account, with a limit of 25%, kept
+  `ewma` from trading from 2022-09-23 to 2026-05-14. A person can sell a little of it with `reduce`.
+  No command repairs books that differ. The name of the person who authorizes something is not
+  proven until there are logins (Stage 10).
+- **Not verified.** The volume and the price path within a day, the spread and the impact are
+  assumptions. `aegis_research` was not running, so the evaluation read the raw price files without
+  a database; their hash is that of Stage 6's results.

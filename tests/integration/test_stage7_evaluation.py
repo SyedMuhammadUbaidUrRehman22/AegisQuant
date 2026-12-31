@@ -22,17 +22,19 @@ from portfolio_optimization.evaluation import protocol as stage_6
 from portfolio_optimization.evaluation.report import load_history
 from portfolio_optimization.evaluation.strategies import OPTIMIZED
 from portfolio_optimization.service import Strategy, run_portfolio
+from risk_engine.artifacts import ResetRecord
 from risk_engine.contracts import LimitCheck
 from risk_engine.evaluation import protocol
 from risk_engine.evaluation import report as report_module
 from risk_engine.evaluation.report import evaluate
 from risk_engine.persistence import RiskRepository
-from risk_engine.service import check_portfolio, monitor_holdings, reset_kill_switch
+from risk_engine.service import check_portfolio, monitor_holdings
 from risk_engine.tables import kill_switch_trips, risk_decisions
 from tests.integration.test_stage3_materialization import SESSIONS
 from tests.integration.test_stage5_calibration import TWO_STATES, _bar_end, _materialize, _seed
 from tests.integration.test_stage5_scenarios import _count, _instruments
 from tests.integration.test_stage6_service import _store_returns
+from tests.integration.test_stage7_decisions import _save_reset
 from tests.integration.test_stage7_service import SYMBOLS
 
 pytestmark = pytest.mark.database
@@ -57,7 +59,9 @@ def _not_passed(checks: tuple[LimitCheck, ...]) -> dict[tuple[Any, ...], float |
 def test_the_replay_decides_like_the_commands(
     clean_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``portfolio_optimization``, ``monitor``, ``reset`` and ``check``, run date by date.
+    """``portfolio_optimization``, ``monitor`` and ``check``, run date by date.
+
+    As in Stage 7's protocol, a trip is reset after a fixed time and not by a controlled recovery.
 
     The ETFs follow SPY, so its regimes matter for all of them. All but SPY also lose 1.3% a day in
     sessions 164 to 179.
@@ -96,9 +100,7 @@ def test_the_replay_decides_like_the_commands(
         ).open_trips:
             trips[trip.session.date()] = (trip.trip.drawdown, None)
             if (now - trip.session).days >= 20:
-                reset_kill_switch(
-                    clean_engine, strategy, as_of=now, person="A. Person", reason="Reviewed"
-                )
+                _save_reset(clean_engine, ResetRecord(trip, now, "A. Person", "Reviewed"))
                 trips[trip.session.date()] = (trip.trip.drawdown, now.date())
         made.append(
             check_portfolio(

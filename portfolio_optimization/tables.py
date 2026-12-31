@@ -37,7 +37,7 @@ portfolio_runs = Table(
     Column("fallback_reason", Text, nullable=True),
     Column("regime_signal_age_sessions", Integer, nullable=True),
     Column("regime_model_age_sessions", Integer, nullable=True),
-    # Rounding left over by the solver, not a cash position. Stage 8 must not trade it.
+    # Rounding left over by the solver, not a cash position. It is never traded.
     Column("cash_weight", Float(precision=53), nullable=False),
     Column("turnover", Float(precision=53), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),

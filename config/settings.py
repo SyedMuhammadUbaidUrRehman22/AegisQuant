@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Callable, Mapping
 from datetime import date
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -249,11 +251,15 @@ class RiskEngineSettings(BaseModel):
     max_missed_refits: int = Field(ge=0)
     volatility_decay: float = Field(gt=0, lt=1)
     volatility_start_sessions: int = Field(ge=1)
+    # The only default here: Stage 7's locked evaluation was made without this limit.
+    recovery_max_var: float = Field(default=0.0125, gt=0, le=0.2)
 
     @model_validator(mode="after")
     def _consistent_limits(self) -> RiskEngineSettings:
         if self.warn_drawdown >= self.max_drawdown:
             raise ValueError("warn_drawdown must be below max_drawdown")
+        if self.recovery_max_var > self.max_var:
+            raise ValueError("recovery_max_var must not be above max_var")
         groups = self.groups.values()
         symbols = [symbol for group in groups for symbol in group.instruments]
         if len(set(symbols)) != len(symbols):
@@ -264,6 +270,42 @@ class RiskEngineSettings(BaseModel):
                 f"the weight limits have room for {room:.0%} of a portfolio, so all are vetoed"
             )
         return self
+
+
+class LiquidationSettings(BaseModel):
+    """How an emergency liquidation sells."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    fraction: float = Field(gt=0, le=1)
+    max_participation: float = Field(gt=0, le=1)
+    max_sessions: int = Field(ge=1, le=63)
+
+
+class ExecutionEngineSettings(BaseModel):
+    """Validated settings for Stage 8: the simulated account, its orders and their costs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    starting_cash: Decimal = Field(gt=0, max_digits=16, decimal_places=2)
+    algorithm: Literal["vwap", "twap", "almgren_chriss"]
+    volume_curve: tuple[float, ...] = Field(min_length=1)
+    max_participation: float = Field(gt=0, le=1)
+    cash_buffer: float = Field(ge=0, le=0.1)
+    # Above 1%, a percentage was almost certainly typed instead of a decimal.
+    half_spread: float = Field(ge=0, le=0.01)
+    temporary_impact: float = Field(ge=0, le=10)
+    permanent_impact: float = Field(ge=0, le=10)
+    risk_aversion: float = Field(gt=0, le=1)
+    liquidity_sessions: int = Field(ge=2, le=252)
+    liquidation: LiquidationSettings
+
+    @field_validator("volume_curve")
+    @classmethod
+    def _curve_is_a_whole_session(cls, value: tuple[float, ...]) -> tuple[float, ...]:
+        if min(value) <= 0 or abs(math.fsum(value) - 1) > 1e-9:
+            raise ValueError("volume_curve must have positive shares that sum to 1")
+        return value
 
 
 class Settings(BaseModel):
@@ -279,6 +321,7 @@ class Settings(BaseModel):
     monte_carlo: MonteCarloSettings
     portfolio_optimization: PortfolioOptimizationSettings
     risk_engine: RiskEngineSettings
+    execution_engine: ExecutionEngineSettings
 
     @model_validator(mode="after")
     def _weights_can_reach_one(self) -> Settings:

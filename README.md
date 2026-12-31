@@ -1,11 +1,12 @@
 # AegisQuant
 
 AegisQuant is a regime-aware quantitative research and portfolio-management platform. The project
-has implemented **Stages 0–7**: the reproducible foundation, a versioned and audited daily OHLCV
+has implemented **Stages 0–8**: the reproducible foundation, a versioned and audited daily OHLCV
 pipeline for the approved 20-ETF research universe, deterministic point-in-time feature engineering,
 walk-forward Gaussian HMM regime detection, evaluated volatility forecasting, Monte Carlo scenario
-simulation, convex portfolio optimization, and a risk engine with limits and a kill switch.
-Execution, the full backtesting harness, agents, and dashboard functionality remain unimplemented.
+simulation, convex portfolio optimization, a risk engine with limits and a kill switch, and an
+execution engine that trades in a simulated account. There is no real broker. The full backtesting
+harness, agents, and dashboard functionality remain unimplemented.
 
 The authoritative architecture and build order are in
 [`docs/AegisQuant_Master_Development_Blueprint.md`](docs/AegisQuant_Master_Development_Blueprint.md).
@@ -133,7 +134,9 @@ hypertable. Stage 2 adds the versioned `feature_values` table. Stage 3 adds
 `regime_models` and `regime_history`. Stage 4 adds `forecast_models` and `forecasts`.
 Stage 5 adds `scenario_runs` and `scenario_summaries`. Stage 6 adds `portfolio_runs` and
 `portfolio_weights`. Stage 7 adds `risk_decisions`, `risk_measures`, `risk_checks`,
-`kill_switch_trips` and `kill_switch_resets`.
+`kill_switch_trips` and `kill_switch_resets`. Stage 8 adds the trading state, orders with their
+approvals and fills, the simulated account and liquidations; see the
+[data dictionary](docs/stage_8_data_dictionary.md).
 
 With a database running, either set `AEGISQUANT_DATABASE_URL` to a full SQLAlchemy URL or export the
 individual database variables, then run:
@@ -244,8 +247,8 @@ python -m portfolio_optimization.evaluation
 ```
 
 The first command turns the risk estimate into target weights for the 20 ETFs, checks them and
-stores them. Run dates in order and judge each portfolio with Stage 7 before the next date, because
-each one starts from the last one that was accepted. The second command runs the predeclared
+stores them. It starts from what the simulated account of Stage 8 holds. Run dates in order and
+judge each portfolio with Stage 7 before the next date. The second command runs the predeclared
 evaluation in about a minute and stores nothing in the database.
 
 Every one of 3,465 test solves was optimal. Using regimes made no clear difference compared with a
@@ -258,20 +261,47 @@ simple moving average of recent risk; see the
 ```bash
 python -m risk_engine monitor --as-of 2026-09-04T21:00:00Z
 python -m risk_engine check --as-of 2026-09-04T21:00:00Z
-python -m risk_engine reset --as-of 2026-09-04T21:00:00Z --person "A. Person" --reason "Reviewed"
+python -m risk_engine reset --as-of 2026-09-04T21:00:00Z --person "A. Person" --reason "Reviewed" \
+  --confirm "RESUME TRADING"
 python -m risk_engine.evaluation
 ```
 
 `check` judges the portfolio that Stage 6 stored for that date by its own limits, and stores and
-logs the decision. A vetoed portfolio is never bought. `monitor` runs daily and follows what is
-held. After a loss of more than 15% from the peak, a kill switch blocks every new portfolio until a
-person ends the block with `reset`. The last command runs the predeclared evaluation in about two
-minutes and stores nothing in the database.
+logs the decision. A vetoed portfolio is never bought. `monitor` runs daily and follows the
+simulated account of Stage 8. After a loss of more than 15% from the peak, a kill switch halts
+trading. `reset` lets it go on, but only if the cause is gone and what is held is within all limits.
+The last command runs the predeclared evaluation in about two minutes and stores nothing in the
+database.
 
 Losses exceeded the 99% VaR on 39 of 3,486 days, which is consistent with 1%. In the crises of 2008,
 2020 and 2022 the engine blocked trades but hardly changed the losses, because nothing is sold after
 a trip. See the [measured results](docs/stage_7_evaluation_results.md) and
 [`risk_engine/README.md`](risk_engine/README.md).
+
+## Stage 8 execution engine
+
+```bash
+python -m execution_engine submit --as-of 2026-09-04T21:00:00Z
+python -m execution_engine settle --as-of 2026-09-08T21:00:00Z
+python -m execution_engine status
+python -m execution_engine.evaluation
+```
+
+`submit` sends the orders of an accepted portfolio to a simulated account, which starts with
+$1,000,000. `settle` runs daily: it fills the orders at stored prices with assumed trading costs,
+compares our books with the broker's and follows the kill switch. `status` shows the account. The
+last command runs the predeclared evaluation in about two minutes and stores nothing in the
+database.
+
+Three more commands are for a person who decides something: `halt` stops trading, `reduce` sells
+some shares if that cannot raise the risk, and `liquidate` sells what is held in an emergency. A
+trip of the kill switch sells nothing by itself. What to do on a normal day and after a trip is in
+[`execution_engine/README.md`](execution_engine/README.md).
+
+The simulated trading costs were 0.034% of the dollars traded, which is plausible and below the
+0.05% that Stage 6 assumed. For $10 million or more, 0.05% is too low. In the crises of 2008, 2020
+and 2022, an emergency liquidation made the worst loss smaller but also the return lower. See the
+[measured results](docs/stage_8_evaluation_results.md).
 
 ## Quality checks
 

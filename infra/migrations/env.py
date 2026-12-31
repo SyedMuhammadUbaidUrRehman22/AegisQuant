@@ -10,6 +10,7 @@ from sqlalchemy import engine_from_config, pool
 
 from config.settings import get_settings
 from data_pipeline.schema.tables import metadata
+from execution_engine import tables as execution_tables
 from feature_engineering import tables as feature_tables
 from monte_carlo import tables as scenario_tables
 from portfolio_optimization import tables as portfolio_tables
@@ -24,6 +25,7 @@ _ = (
     scenario_tables,
     portfolio_tables,
     risk_tables,
+    execution_tables,
 )
 
 alembic_config = context.config
