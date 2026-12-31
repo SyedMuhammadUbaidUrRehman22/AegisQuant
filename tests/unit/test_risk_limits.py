@@ -11,7 +11,7 @@ from portfolio_optimization.contracts import RegimeStatus
 from risk_engine.contracts import LimitCheck, RiskDecision, RiskMeasure, Rule
 from risk_engine.evaluation import protocol
 from risk_engine.kill_switch import KillSwitch, Trip
-from risk_engine.limits import judge
+from risk_engine.limits import check_holdings, judge
 
 SETTINGS = protocol.LIMITS
 EQUITY, BOND, COMMODITY = (SETTINGS.groups[name].instruments for name in SETTINGS.groups)
@@ -226,6 +226,8 @@ def test_reasons_tell_a_person_what_was_found() -> None:
         ({"SPY": 0.5, "XLV": 0.5}, r"no group limit covers \['XLV'\]"),
         ({"SPY": 1.1, "TLT": -0.1}, "nonnegative and sum to one"),
         ({"SPY": 0.5, "TLT": 0.6}, "nonnegative and sum to one"),
+        # Cash belongs to real holdings only.
+        ({"SPY": 0.5, "TLT": 0.4}, "nonnegative and sum to one"),
         ({"SPY": 0.5, "TLT": math.nan}, "nonnegative and sum to one"),
         ({"SPY": math.nan, "TLT": 0.5}, "nonnegative and sum to one"),
     ],
@@ -235,3 +237,34 @@ def test_portfolios_that_the_limits_cannot_judge_are_refused(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         _judge(weights)
+
+
+def _check_held(weights: dict[str, float], var: float = 0.012) -> tuple[LimitCheck, ...]:
+    return check_holdings(
+        weights,
+        measures=[_measure(var)],
+        regimes=CURRENT,
+        settings=SETTINGS,
+        refit_interval_sessions=63,
+    )
+
+
+@pytest.mark.parametrize("invested", [0.0, 0.4, 1.0])
+def test_holdings_may_be_partly_or_wholly_cash(invested: float) -> None:
+    """The limits apply to shares of the whole account, so cash lowers each of them."""
+
+    checks = _check_held({symbol: invested * share for symbol, share in EQUAL.items()})
+    assert {check.result for check in checks} == {"passed"}
+    shares = [check.measured for check in checks if check.rule == "group_weight"]
+    assert shares == pytest.approx([0.60 * invested, 0.25 * invested, 0.15 * invested])
+
+
+def test_holdings_are_checked_by_all_rules_that_do_not_need_a_portfolio() -> None:
+    kept = [check for check in _judge().checks if check.rule not in ("kill_switch", "input_data")]
+    assert list(_check_held(EQUAL)) == kept
+
+
+@pytest.mark.parametrize("wrong", [-0.1, 0.6, math.nan])
+def test_impossible_holdings_are_refused(wrong: float) -> None:
+    with pytest.raises(ValueError, match="nonnegative and sum to at most one"):
+        _check_held({"SPY": 0.5, "TLT": wrong})

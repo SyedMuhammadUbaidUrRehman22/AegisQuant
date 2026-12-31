@@ -121,10 +121,11 @@ class DecisionRecord:
 
 @dataclass(frozen=True)
 class TripRecord:
-    """A trip of one strategy's kill switch, traceable to its code, limit and data.
+    """A trip of the kill switch, traceable to its code, limit and data.
 
-    ``family_key`` is Stage 6's key of the strategy. ``data_hash`` is the hash of the returns that
-    the drawdown was computed from.
+    ``family_key`` is ``ACCOUNT_KEY`` for the real account, or Stage 6's key of a strategy for a
+    trip from before there was one. ``data_hash`` is the hash of the account's closes and values,
+    or of the strategy's returns, that the drawdown was computed from.
     """
 
     family_key: str
@@ -164,6 +165,7 @@ class TripRecord:
 class ResetRecord:
     """The reset of ``trip`` by a person. From the close ``session`` on, drawdown is counted anew.
 
+    It is stored as part of a recovery, which resets all open trips and checks its conditions first.
     The name is recorded as it was given. Nothing proves it until there are logins (Stage 10).
     """
 

@@ -1,4 +1,7 @@
-"""Command-line orchestration for the Stage 7 risk engine."""
+"""Command-line orchestration for the risk engine.
+
+The commands judge the real account. Only this module knows ``execution_engine``, which keeps it.
+"""
 
 from __future__ import annotations
 
@@ -7,19 +10,24 @@ import json
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from sqlalchemy import Engine, create_engine
 
 from config import load_settings
 from config.settings import Settings
+from execution_engine.gate import Gate
+from execution_engine.persistence import read_account
 from monte_carlo.contracts import SimulationConfig
 from portfolio_optimization.service import configured_strategy
 from risk_engine.artifacts import TripRecord
 from risk_engine.contracts import deciding_measure
 from risk_engine.limits import check_kill_switch
-from risk_engine.persistence import RiskRepository
-from risk_engine.service import check_portfolio, monitor_holdings, reset_kill_switch
+from risk_engine.persistence import TradingStateRepository
+from risk_engine.recovery import RecoveryFinding, RecoveryRefused
+from risk_engine.service import check_portfolio, monitor_holdings, recover_trading
+from risk_engine.trading_state import CONFIRMATIONS, Authorization, StateEvent
 
 # What a command prints, and its exit code.
 Printed = tuple[dict[str, Any], int]
@@ -51,6 +59,24 @@ def _trips(trips: Sequence[TripRecord]) -> list[dict[str, Any]]:
     ]
 
 
+def _state(state: StateEvent | None) -> dict[str, Any] | None:
+    """The trading state for a person, None if the account was never opened."""
+
+    if state is None:
+        return None
+    return {
+        "state": state.state,
+        "cause": state.cause,
+        "since": _stamp(state.session),
+        "reason": state.reason,
+        "person": state.person,
+    }
+
+
+def _findings(findings: Sequence[RecoveryFinding]) -> list[dict[str, Any]]:
+    return [{"met": item.met, "reason": item.reason} for item in findings]
+
+
 def _check(engine: Engine, settings: Settings, arguments: argparse.Namespace) -> Printed:
     strategy, market = configured_strategy(settings), settings.monte_carlo
     result = check_portfolio(
@@ -64,7 +90,9 @@ def _check(engine: Engine, settings: Settings, arguments: argparse.Namespace) ->
             seed=market.seed,
             antithetic=market.antithetic,
         ),
+        read_account=partial(read_account, engine),
     )
+    _cancel_forbidden(engine, settings, result.portfolio.as_of)
     decision = result.record.decision
     measure = deciding_measure(decision.proposed)
     return {
@@ -83,8 +111,16 @@ def _check(engine: Engine, settings: Settings, arguments: argparse.Namespace) ->
 def _monitor(engine: Engine, settings: Settings, arguments: argparse.Namespace) -> Printed:
     strategy = configured_strategy(settings)
     holdings = monitor_holdings(
-        engine, strategy, as_of=arguments.as_of, settings=settings.risk_engine
+        engine,
+        strategy,
+        as_of=arguments.as_of,
+        settings=settings.risk_engine,
+        read_account=partial(read_account, engine),
     )
+    cancelled = _cancel_forbidden(engine, settings, holdings.as_of)
+    # Read last, because a trip that was only found now has just halted trading.
+    state = TradingStateRepository(engine).current()
+    blocked = bool(holdings.open_trips) or (state is not None and state.state != "active")
     weights = None
     if holdings.weights is not None:
         pairs = zip(strategy.symbols, holdings.weights, strict=True)
@@ -93,41 +129,60 @@ def _monitor(engine: Engine, settings: Settings, arguments: argparse.Namespace) 
         "family_key": holdings.family_key,
         "as_of": _stamp(holdings.as_of),
         "weights": weights,
-        "blocked": bool(holdings.open_trips),
+        "blocked": blocked,
+        "trading_state": _state(state),
+        "cancelled_orders": cancelled,
         "drawdown": round(holdings.switch.drawdown, 6),
         "reason": check_kill_switch(holdings.switch, settings.risk_engine).reason,
         "open_trips": _trips(holdings.open_trips),
-    }, 1 if holdings.open_trips else 0
+    }, 1 if blocked else 0
+
+
+def _cancel_forbidden(engine: Engine, settings: Settings, session: datetime) -> int:
+    """Cancel the open orders that the trading state does not allow, and return how many.
+
+    These commands can be the first to find a trip. Its orders must not wait for a settlement.
+    """
+
+    state = TradingStateRepository(engine).current()
+    if state is None or state.state == "active":
+        return 0
+    return len(Gate(engine, settings.execution_engine).enforce(session))
 
 
 def _reset(engine: Engine, settings: Settings, arguments: argparse.Namespace) -> Printed:
-    record = reset_kill_switch(
-        engine,
-        configured_strategy(settings),
-        as_of=arguments.as_of,
-        person=arguments.person,
-        reason=arguments.reason,
-        trip_key=arguments.trip,
-    )
-    still_open = RiskRepository(engine).open_trips(record.session)
+    try:
+        recovery = recover_trading(
+            engine,
+            configured_strategy(settings),
+            as_of=arguments.as_of,
+            authorization=Authorization(arguments.person, arguments.reason),
+            confirmation=arguments.confirm,
+            books_match=not Gate(engine, settings.execution_engine).compare_books(),
+            settings=settings.risk_engine,
+            read_account=partial(read_account, engine),
+        )
+    except RecoveryRefused as refused:
+        return {"recovered": False, "findings": _findings(refused.findings)}, 1
     return {
-        "as_of": _stamp(record.session),
-        "reset": _trips([record.trip])[0],
-        "person": record.person,
-        "reason": record.reason,
-        "blocked": bool(still_open),
-        "open_trips": _trips(still_open),
+        "recovered": True,
+        "as_of": _stamp(recovery.session),
+        "person": arguments.person,
+        "reason": arguments.reason,
+        "findings": _findings(recovery.findings),
+        "reset": _trips([record.trip for record in recovery.resets]),
+        "trading_state": _state(recovery.state),
     }, 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one command.
 
-    ``check`` returns 1 for a vetoed portfolio, and ``monitor`` while a kill switch blocks.
-    Otherwise a command returns 0 or raises.
+    ``check`` returns 1 for a vetoed portfolio, ``monitor`` while trading is blocked, and ``reset``
+    if a condition of the recovery is not met. Otherwise a command returns 0 or raises.
     """
 
-    parser = argparse.ArgumentParser(description="AegisQuant Stage 7 risk engine")
+    parser = argparse.ArgumentParser(description="AegisQuant risk engine")
     commands = parser.add_subparsers(dest="command", required=True)
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument(
@@ -145,11 +200,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="follow the holdings, and trip the kill switch after a deep loss",
     )
     reset = commands.add_parser(
-        "reset", parents=[shared], help="end the block of a tripped kill switch"
+        "reset", parents=[shared], help="let trading go on after a halt, if every condition is met"
     )
     reset.add_argument("--person", required=True, help="who decided it; stored for good")
     reset.add_argument("--reason", required=True, help="why trading can go on; stored for good")
-    reset.add_argument("--trip", help="trip_key from monitor, needed only if several are open")
+    reset.add_argument(
+        "--confirm", required=True, help=f'type exactly "{CONFIRMATIONS["recovery"]}"'
+    )
     arguments = parser.parse_args(argv)
     run = {"check": _check, "monitor": _monitor, "reset": _reset}[arguments.command]
     settings = load_settings()

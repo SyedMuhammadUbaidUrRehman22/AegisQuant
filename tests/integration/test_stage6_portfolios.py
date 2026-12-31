@@ -57,7 +57,7 @@ def _record(
     return PortfolioRecord(**(values | changes))
 
 
-@pytest.mark.parametrize("previous", [None, np.array([0.2, 0.5, 0.3])])
+@pytest.mark.parametrize("previous", [None, np.array([0.2, 0.5, 0.3]), np.array([0.2, 0.4, 0.1])])
 def test_portfolio_round_trips_and_saving_it_again_adds_nothing(
     clean_engine: Engine, previous: FloatArray | None
 ) -> None:

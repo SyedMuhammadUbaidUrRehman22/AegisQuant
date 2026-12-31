@@ -10,6 +10,7 @@ import math
 from dataclasses import dataclass, replace
 from datetime import datetime
 
+from portfolio_optimization.contracts import FloatArray
 from risk_engine.contracts import is_above
 
 
@@ -25,6 +26,15 @@ class Trip:
             raise ValueError("session must be timezone-aware")
         if not 0 < self.drawdown <= 1:
             raise ValueError("drawdown must be a decimal between 0 and 1")
+
+    def drawdown_since(self, values: FloatArray) -> float:
+        """How far the last of ``values`` is below the peak before the trip, or a higher one since.
+
+        ``values`` are what the holdings are worth at every close from that of the trip on.
+        """
+
+        peak = max(float(values[0]) / (1.0 - self.drawdown), float(values.max()))
+        return 1.0 - float(values[-1]) / peak
 
 
 @dataclass(frozen=True)

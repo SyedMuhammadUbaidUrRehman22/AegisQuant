@@ -353,16 +353,6 @@ class RiskRepository:
                 _insert_state(connection, event)
         return True
 
-    def save_reset(self, record: ResetRecord) -> bool:
-        """Insert the reset of a stored trip and return whether it was new.
-
-        Saving the same reset again adds nothing. A trip can be reset only once, so another reset of
-        it raises.
-        """
-
-        with self._engine.begin() as connection:
-            return _save_reset(connection, record)
-
     def latest_event(self, family_key: str, as_of: datetime) -> TripRecord | ResetRecord | None:
         """What last happened to a strategy's kill switch, as known at the close ``as_of``.
 
@@ -422,7 +412,11 @@ class LockedState:
         return _open(_events(self.connection, None, None))
 
     def save_reset(self, record: ResetRecord) -> bool:
-        """As ``RiskRepository.save_reset``, but in this transaction."""
+        """Insert the reset of a stored trip and return whether it was new.
+
+        Saving the same reset again adds nothing. A trip can be reset only once, so another reset of
+        it raises. Only ``recover_trading`` may call this, because it checks the conditions first.
+        """
 
         return _save_reset(self.connection, record)
 

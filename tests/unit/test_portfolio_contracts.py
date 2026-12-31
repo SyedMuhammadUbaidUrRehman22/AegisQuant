@@ -41,6 +41,8 @@ def test_valid_problems_are_accepted() -> None:
     _problem()
     _problem(previous_weights=None)
     _problem(previous_weights=np.array([0.7, 0.2, 0.1]))  # Drifted above the limit.
+    _problem(previous_weights=np.array([0.4, 0.4, 0.1]))  # 10% cash.
+    _problem(previous_weights=np.zeros(3))
     _problem(max_weight=1 / 3)  # Exactly one portfolio is possible.
     # Returns that a portfolio implies grow with risk aversion, so large ones can be decimals.
     _problem(risk_aversion=1000.0, expected_returns=1000 * COVARIANCE @ PREVIOUS)
@@ -68,8 +70,8 @@ def test_valid_problems_are_accepted() -> None:
         ({"max_weight": 0.3}, "cannot reach 100% with 3 assets"),
         ({"previous_weights": np.array([0.5, 0.5])}, "previous_weights must be finite and match"),
         ({"previous_weights": np.array([np.nan, 0.5, 0.5])}, "previous_weights must be finite"),
-        ({"previous_weights": np.array([1.1, -0.1, 0.0])}, "nonnegative and sum to one"),
-        ({"previous_weights": np.array([0.4, 0.4, 0.1])}, "nonnegative and sum to one"),
+        ({"previous_weights": np.array([1.1, -0.1, 0.0])}, "nonnegative and sum to at most one"),
+        ({"previous_weights": np.array([0.4, 0.4, 0.21])}, "nonnegative and sum to at most one"),
     ],
 )
 def test_invalid_problems_are_rejected(changes: dict[str, Any], message: str) -> None:
@@ -83,6 +85,14 @@ def test_trading_cost_is_one_sale_and_one_purchase() -> None:
     turnover = one_way_turnover(np.array([0.3, 0.5, 0.2]), PREVIOUS)
     assert turnover == pytest.approx(0.10)
     assert trading_cost(turnover, 0.0005) == pytest.approx(0.0001)
+
+
+def test_buying_from_cash_costs_one_side() -> None:
+    """10% is bought from cash and 5% moves between assets: 20% changes hands at 0.05% each."""
+
+    turnover = one_way_turnover(np.array([0.45, 0.35, 0.2]), np.array([0.4, 0.4, 0.1]))
+    assert turnover == pytest.approx(0.10)
+    assert trading_cost(turnover, 0.0005) == pytest.approx(0.20 * 0.0005)
 
 
 @pytest.mark.parametrize(

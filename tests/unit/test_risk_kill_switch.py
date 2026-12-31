@@ -6,6 +6,7 @@ import math
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
+import numpy as np
 import pytest
 
 from risk_engine.kill_switch import KillSwitch, Trip
@@ -104,3 +105,10 @@ def test_impossible_values_are_refused(value: float, peak: float) -> None:
 def test_impossible_trips_are_refused(session: datetime, drawdown: float, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         Trip(session, drawdown)
+
+
+def test_a_fall_after_a_trip_counts_from_the_higher_peak() -> None:
+    trip = Trip(datetime(2026, 12, 4, 21, tzinfo=UTC), 0.20)  # 80 is 20% below a peak of 100.
+    assert trip.drawdown_since(np.array([80.0, 90.0])) == pytest.approx(0.10)
+    assert trip.drawdown_since(np.array([80.0, 110.0])) == 0
+    assert trip.drawdown_since(np.array([80.0, 200.0, 120.0])) == pytest.approx(0.40)

@@ -1,4 +1,7 @@
-"""Judge a proposed portfolio by every rule of ``risk_engine.contracts``, as a pure function."""
+"""Judge a proposed portfolio, or what is held, by the rules of ``risk_engine.contracts``.
+
+Pure functions.
+"""
 
 from __future__ import annotations
 
@@ -42,11 +45,49 @@ def judge(
     total = math.fsum(weights.values())
     if not (min(weights.values()) >= 0 and abs(total - 1) <= MAX_CASH_WEIGHT):
         raise ValueError("weights must be nonnegative and sum to one")
+    checks = _risk_checks(weights, proposed, settings)
+    checks += [
+        check_kill_switch(switch, settings),
+        _signal_check(regimes, settings.max_signal_age_sessions),
+        _model_check(regimes, refit_interval_sessions, settings.max_missed_refits),
+        _data_check(data_changed),
+    ]
+    return RiskDecision(tuple(proposed), tuple(held), tuple(checks))
+
+
+def check_holdings(
+    weights: Mapping[str, float],
+    *,
+    measures: Sequence[RiskMeasure],
+    regimes: RegimeStatus,
+    settings: RiskEngineSettings,
+    refit_interval_sessions: int,
+) -> tuple[LimitCheck, ...]:
+    """What is really held, by every rule except the kill switch and the data of a portfolio.
+
+    ``weights`` are shares of the whole account. The rest is cash, which a proposed portfolio may
+    not have.
+    """
+
+    if not (min(weights.values()) >= 0 and math.fsum(weights.values()) <= 1 + MAX_CASH_WEIGHT):
+        raise ValueError("weights of holdings must be nonnegative and sum to at most one")
+    return (
+        *_risk_checks(weights, measures, settings),
+        _signal_check(regimes, settings.max_signal_age_sessions),
+        _model_check(regimes, refit_interval_sessions, settings.max_missed_refits),
+    )
+
+
+def _risk_checks(
+    weights: Mapping[str, float], measures: Sequence[RiskMeasure], settings: RiskEngineSettings
+) -> list[LimitCheck]:
+    """The limits on VaR, on the largest weight and on each group."""
+
     grouped = {symbol for group in settings.groups.values() for symbol in group.instruments}
     ungrouped = sorted(set(weights) - grouped)
     if ungrouped:
         raise ValueError(f"no group limit covers {ungrouped}")
-    var = deciding_measure(proposed).var
+    var = deciding_measure(measures).var
     largest = max(weights, key=lambda symbol: weights[symbol])
     checks = [
         _check(
@@ -61,13 +102,7 @@ def judge(
     for name, group in settings.groups.items():
         share = math.fsum(weights.get(symbol, 0.0) for symbol in group.instruments)
         checks.append(_weight_check("group_weight", name, share, group.max_weight))
-    checks += [
-        check_kill_switch(switch, settings),
-        _signal_check(regimes, settings.max_signal_age_sessions),
-        _model_check(regimes, refit_interval_sessions, settings.max_missed_refits),
-        _data_check(data_changed),
-    ]
-    return RiskDecision(tuple(proposed), tuple(held), tuple(checks))
+    return checks
 
 
 def _check(

@@ -29,6 +29,9 @@ OPTIMIZER_VERSION = 1
 
 # Whether Stage 7 accepted the portfolio with this key, or None if it has not judged it yet.
 IsAccepted = Callable[[str], bool | None]
+# The cutoff and the instruments -> the share of each in the real account at that close, which sum
+# to less than one if there is cash, or None if nothing is held.
+HeldWeights = Callable[[datetime, tuple[int, ...]], FloatArray | None]
 
 
 @dataclass(frozen=True)
@@ -89,7 +92,7 @@ def configured_strategy(settings: Settings) -> Strategy:
 
 @dataclass(frozen=True)
 class PortfolioRun:
-    """``previous_as_of`` is the cutoff of the portfolio held until now, None if there was none.
+    """``previous_as_of`` is the cutoff of the last accepted portfolio, None if there was none.
 
     ``created`` is False when the same run was already stored.
     """
@@ -123,8 +126,8 @@ def accepted_portfolios(
 def current_holdings(last: PortfolioRecord, panel: ReturnPanel) -> FloatArray:
     """The weights of ``last`` at the end of ``panel``, moved by prices since they were traded.
 
-    Until Stage 8 executes orders, a portfolio counts as traded in full at the close of the session
-    after its cutoff, as in the evaluation protocol.
+    The portfolio counts as traded in full at the close of the session after its cutoff, as in the
+    evaluation protocol. What the real account holds is up to ``HeldWeights``.
     """
 
     if last.as_of not in panel.sessions:
@@ -139,11 +142,18 @@ def current_holdings(last: PortfolioRecord, panel: ReturnPanel) -> FloatArray:
 
 
 def run_portfolio(
-    engine: Engine, strategy: Strategy, *, as_of: datetime, is_accepted: IsAccepted
+    engine: Engine,
+    strategy: Strategy,
+    *,
+    as_of: datetime,
+    is_accepted: IsAccepted,
+    held_weights: HeldWeights | None = None,
 ) -> PortfolioRun:
     """Optimize and store the portfolio for the last session completed by ``as_of``.
 
-    It starts from the last portfolio that was accepted, or from nothing if there is none.
+    It starts from what ``held_weights`` says the account holds, whatever was accepted before.
+    Without ``held_weights`` it assumes that the last accepted portfolio was bought in full, see
+    ``current_holdings``, and it starts from nothing if there is none.
 
     Running a date again stores nothing new. A failed solve raises ``OptimizationError``. A date
     that does not come after all stored ones raises ``ValueError``, and so does one after a
@@ -156,9 +166,11 @@ def run_portfolio(
     repository = PortfolioRepository(engine)
     last = next(accepted_portfolios(repository, family, cutoff, is_accepted), None)
     previous_as_of = None if last is None else last.as_of
-    problem, regimes = build_problem(
-        calibrated, strategy.settings, None if last is None else current_holdings(last, panel)
-    )
+    if held_weights is not None:
+        holdings = held_weights(cutoff, panel.instrument_ids)
+    else:
+        holdings = None if last is None else current_holdings(last, panel)
+    problem, regimes = build_problem(calibrated, strategy.settings, holdings)
     record = PortfolioRecord(
         optimizer_name=OPTIMIZER_NAME,
         optimizer_version=OPTIMIZER_VERSION,
@@ -193,7 +205,7 @@ def _require_newest(
     if same_date:
         raise ValueError(
             f"the portfolio for {_day(record.as_of)} is already stored as {same_date[0]}, made "
-            "from other data; stored portfolios are never replaced"
+            "from other data or holdings; stored portfolios are never replaced"
         )
     raise ValueError(
         f"cannot add {_day(record.as_of)}, because {_day(max(others.values()))} is already stored; "

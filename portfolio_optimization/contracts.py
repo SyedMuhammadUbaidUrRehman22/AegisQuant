@@ -13,14 +13,16 @@ subject to ``sum(w) = 1`` and ``0 <= w <= max_weight``.
 
 Trading cost. Turnover is one-way, ``sum(|w - p|) / 2``: the share of the portfolio that is
 replaced. That share is sold once and bought once, so the cost is ``2 * cost_per_side * turnover``.
-A first portfolio has no ``p``, so it has no turnover and no cost.
+The part of ``p`` missing to one is cash. What is bought from it is not sold first, so it counts
+half in the turnover and costs one side. If nothing is held there is no ``p``, no turnover and no
+cost: everything has to be bought whatever the weights are, so the cost could not change them.
 
 Solver scaling. The solver receives the whole objective multiplied by ``OBJECTIVE_SCALE``: returns,
 covariance and costs alike. One common factor cannot change the best weights; scaling only some of
 the terms would. Weights and limits are never scaled.
 
 Leftover cash. A solver meets ``sum(w) = 1`` only up to rounding. ``to_target_portfolio`` removes
-the rounding and records what is left as ``cash_weight``, which Stage 8 must not trade.
+the rounding and records what is left as ``cash_weight``, which is never traded.
 """
 
 from __future__ import annotations
@@ -56,8 +58,9 @@ class OptimizationError(RuntimeError):
 class PortfolioProblem:
     """One optimization, with arrays in ``instrument_ids`` order.
 
-    ``previous_weights`` are the holdings before trading, or None for a first portfolio. They may
-    exceed ``max_weight``, because prices move between rebalances.
+    ``previous_weights`` are the holdings before trading, or None if nothing is held. They may
+    exceed ``max_weight``, because prices move between rebalances, and they sum to less than one if
+    there is cash.
     """
 
     instrument_ids: tuple[int, ...]
@@ -103,16 +106,16 @@ class PortfolioProblem:
             previous = self.previous_weights
             if previous.shape != (count,) or not np.all(np.isfinite(previous)):
                 raise ValueError("previous_weights must be finite and match instrument_ids")
-            if np.any(previous < 0) or abs(math.fsum(previous) - 1) > MAX_CASH_WEIGHT:
-                raise ValueError("previous_weights must be nonnegative and sum to one")
+            if np.any(previous < 0) or math.fsum(previous) > 1 + MAX_CASH_WEIGHT:
+                raise ValueError("previous_weights must be nonnegative and sum to at most one")
 
 
 @dataclass(frozen=True, eq=False)
 class TargetPortfolio:
     """Weights to hold for the next period, in ``instrument_ids`` order.
 
-    ``weights`` and ``cash_weight`` sum to one. ``turnover`` is one-way, and None for a first
-    portfolio.
+    ``weights`` and ``cash_weight`` sum to one. ``turnover`` is one-way, and None if nothing was
+    held before.
     """
 
     instrument_ids: tuple[int, ...]
@@ -184,13 +187,20 @@ def drift_weights(weights: FloatArray, log_returns: FloatArray) -> FloatArray:
 
 
 def one_way_turnover(weights: FloatArray, previous: FloatArray) -> float:
-    """Share of the portfolio that is replaced: half the sum of absolute weight changes."""
+    """Share of the portfolio that is replaced: half the sum of absolute weight changes.
+
+    What is bought from cash counts half, because nothing is sold for it.
+    """
 
     return float(np.abs(weights - previous).sum() / 2.0)
 
 
 def trading_cost(turnover: float, cost_per_side: float) -> float:
-    """Cost of a one-way turnover as a share of portfolio value: one sale plus one purchase."""
+    """Cost of a one-way turnover as a share of portfolio value: one sale plus one purchase.
+
+    It is ``cost_per_side`` for every dollar that is bought or sold, also if ``turnover`` includes
+    purchases from cash.
+    """
 
     return 2.0 * cost_per_side * turnover
 

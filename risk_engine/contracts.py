@@ -27,15 +27,19 @@ whatever its risk is, because its weights were made for other data.
 Veto. The current holdings stay, and the next portfolio starts from them. A decision is final:
 nothing that happens later accepts a vetoed portfolio.
 
-Kill switch. It trips at the first close at which the drawdown of the holdings is above its limit.
-From then on every portfolio is vetoed until a person resets it, even a safer one or one of another
-strategy. Nothing is sold. Drawdown is counted daily and after costs, from the highest value since
-the first purchase or the last reset. If several strategies have tripped, each trip needs its own
-reset.
+Kill switch. It follows the value of the real account, cash included, and trips at the first close
+at which the drawdown is above its limit. From then on trading is halted and every portfolio is
+vetoed, even a safer one or one of another strategy. A trip sells nothing. A person can still
+authorize sales that reduce risk, or an emergency liquidation (``execution_engine``). Drawdown is
+counted daily and after costs, from the highest value since the account was opened or last reset.
+Only a recovery ends the block: a person confirms it, every condition of ``recovery.py`` is met,
+and all open trips are reset together.
 
-Timing. A portfolio decided at the close of session ``d`` is judged with data up to that close and
-traded at the close of ``d + 1``, as in Stage 6. A switch that trips at the close of ``d + 1``
-therefore comes too late for this trade and blocks the next one.
+Timing. A portfolio decided at the close of session ``d`` is judged with data up to that close. Its
+orders trade from session ``d + 1`` on. A switch that trips at the close of ``d + 1`` comes too
+late for what was filled by then. What is still open is cancelled, and the next portfolio is
+blocked. The evaluation of Stage 7 has no orders: there, a portfolio is traded in full at the close
+of ``d + 1`` and the switch follows a strategy.
 """
 
 from __future__ import annotations
@@ -120,7 +124,7 @@ class RiskDecision:
     """The judgement on one proposed portfolio.
 
     ``proposed`` and ``held`` measure the proposed weights and the current holdings at the same
-    close. ``held`` is empty before the first purchase. ``checks`` holds every rule at least once.
+    close. ``held`` is empty if nothing is held. ``checks`` holds every rule at least once.
     """
 
     proposed: tuple[RiskMeasure, ...]

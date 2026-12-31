@@ -78,6 +78,18 @@ HAND_WORKED = {
         [0.675, 0.325],
     ),
     "no trade when none pays": (_two_assets(previous_weights=[0.6, 0.4]), [0.6, 0.4]),
+    # Both assets are bought up to their best weights, and buying either costs the same.
+    "cash is spent as if there were no cost": (
+        _two_assets(previous_weights=[0.3, 0.3]),
+        [0.625, 0.375],
+    ),
+    # Asset 1 gets the cash. Its last 2.5 points would need a sale that is not worth 0.1%.
+    "nothing is sold when cash is nearly enough": (
+        _two_assets(previous_weights=[0.3, 0.4]),
+        [0.6, 0.4],
+    ),
+    # The cash brings asset 1 to 40%. Up to 57.5% it is worth a sale of asset 2.
+    "cash first, then a sale": (_two_assets(previous_weights=[0.3, 0.6]), [0.575, 0.425]),
     "the limit holds": (_two_assets(max_weight=0.6), [0.6, 0.4]),
     "costs do not excuse breaking the limit": (
         _two_assets(max_weight=0.6, previous_weights=[0.9, 0.1]),
@@ -155,18 +167,19 @@ def _twenty_assets(rng: np.random.Generator, **changes: Any) -> PortfolioProblem
     return _problem(list(rng.normal(0, 0.003, 20)), covariance, **(values | changes))
 
 
-def test_recheck_never_understates_a_better_portfolio() -> None:
+@pytest.mark.parametrize("held", [0.05, 0.03])  # Fully invested, and with 40% cash.
+def test_recheck_never_understates_a_better_portfolio(held: float) -> None:
     """No random portfolio may improve on another by more than the recheck says is possible."""
 
     def objective(problem: PortfolioProblem, weights: FloatArray) -> float:
         risk = weights @ problem.covariance @ weights
-        cost = problem.cost_per_side * np.abs(weights - np.full(20, 0.05)).sum()
+        cost = problem.cost_per_side * np.abs(weights - held).sum()
         gain = problem.expected_returns @ weights
         return float(gain - problem.risk_aversion / 2 * risk - cost)
 
     rng = np.random.default_rng(0)
     for _ in range(50):
-        problem = _twenty_assets(rng, max_weight=1.0)
+        problem = _twenty_assets(rng, max_weight=1.0, previous_weights=np.full(20, held))
         current, *others = rng.dirichlet(np.full(20, 0.3), size=21)
         improvement = max(objective(problem, other) for other in others)
         improvement -= objective(problem, current)

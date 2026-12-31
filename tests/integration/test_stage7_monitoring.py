@@ -1,9 +1,11 @@
-"""The daily monitor and the reset of the kill switch, on PostgreSQL."""
+"""The daily monitor and the recovery after a trip of the kill switch, on PostgreSQL."""
 
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -11,12 +13,15 @@ from sqlalchemy import Engine
 
 from portfolio_optimization import cli as portfolio_cli
 from portfolio_optimization.contracts import FloatArray
+from portfolio_optimization.persistence import PortfolioRepository
 from portfolio_optimization.service import Strategy
 from risk_engine import cli as risk_cli
+from risk_engine.account import ACCOUNT_KEY, AccountHistory
 from risk_engine.artifacts import ResetRecord
-from risk_engine.persistence import RiskRepository
-from risk_engine.service import Holdings, monitor_holdings, reset_kill_switch
+from risk_engine.persistence import RiskRepository, TradingStateRepository
+from risk_engine.service import Holdings, Recovery, monitor_holdings, recover_trading
 from risk_engine.tables import kill_switch_resets, kill_switch_trips
+from risk_engine.trading_state import Authorization
 from tests.integration.test_stage5_calibration import _bar_end
 from tests.integration.test_stage5_scenarios import _count
 from tests.integration.test_stage7_decisions import _edit
@@ -30,7 +35,6 @@ from tests.integration.test_stage7_service import (
     _fall,
     _noise,
     _optimize,
-    _rule,
     _store_all,
     _strategy,
 )
@@ -44,9 +48,21 @@ def _monitor(engine: Engine, strategy: Strategy, session: int) -> Holdings:
     )
 
 
-def _reset(engine: Engine, strategy: Strategy, session: int, **changes: Any) -> ResetRecord:
-    values = {"person": "A. Person", "reason": "Losses reviewed"} | changes
-    return reset_kill_switch(engine, strategy, as_of=_bar_end(session), **values)
+def _reset(
+    engine: Engine, strategy: Strategy, session: int, reason: str = "Losses reviewed"
+) -> Recovery:
+    """Before the account is opened nothing is really held, so every old trip is resolved."""
+
+    return recover_trading(
+        engine,
+        strategy,
+        as_of=_bar_end(session),
+        authorization=Authorization("A. Person", reason),
+        confirmation="RESUME TRADING",
+        books_match=True,
+        settings=SETTINGS.risk_engine,
+        read_account=lambda _: None,
+    )
 
 
 def _moving(*periods: tuple[int, int, float]) -> FloatArray:
@@ -117,7 +133,7 @@ def test_monitor_shows_what_the_strategy_holds(clean_engine: Engine) -> None:
     assert held.switch.drawdown == pytest.approx(_fall(returns, target, 172, 180)[-1], rel=1e-9)
 
 
-def test_only_a_person_with_a_reason_ends_the_block(
+def test_only_a_recovery_by_a_person_ends_the_block(
     clean_engine: Engine, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Two falls of about 18%, in sessions 171 to 210 and 251 to 290."""
@@ -125,25 +141,23 @@ def test_only_a_person_with_a_reason_ends_the_block(
     _store_all(clean_engine, _moving((171, 210, -0.005), (251, 290, -0.005)))
     strategy, risk = _strategy(), RiskRepository(clean_engine)
     assert _decide(clean_engine, strategy, 160).outcome == "accepted"
-    with pytest.raises(ValueError, match="no trip is open on 2024-07-09, so there is nothing"):
+    with pytest.raises(ValueError, match="nothing blocks trading on 2024-07-09"):
         _reset(clean_engine, strategy, 190)
     (trip,) = _monitor(clean_engine, strategy, 215).open_trips
     assert _broken(_decide(clean_engine, strategy, 215)) == ["kill_switch"]
-    for blank in ({"person": " "}, {"reason": ""}):
-        with pytest.raises(ValueError, match="name of a person and a reason"):
-            _reset(clean_engine, strategy, 220, **blank)
-    with pytest.raises(ValueError, match="no trip is open on 2024-06-19"):
+    with pytest.raises(ValueError, match="cannot recover as of 2024-06-19"):
         _reset(clean_engine, strategy, 170)
     assert _count(clean_engine, kill_switch_resets) == 0
 
     # The strategy may have been changed since. Its new version can still end the old block.
-    record = _reset(clean_engine, _strategy(risk_aversion=3.0), 220)
-    assert record == ResetRecord(trip, _bar_end(220), "A. Person", "Losses reviewed")
+    recovery = _reset(clean_engine, _strategy(risk_aversion=3.0), 220)
+    assert recovery.resets == (ResetRecord(trip, _bar_end(220), "A. Person", "Losses reviewed"),)
+    assert recovery.state is None
     assert (
         f"risk.kill_switch_reset trip={trip.trip_key} session=2024-08-08 person=A. Person "
         "reason=Losses reviewed"
     ) in caplog.text
-    with pytest.raises(ValueError, match="no trip is open on 2024-08-08"):
+    with pytest.raises(ValueError, match="nothing blocks trading on 2024-08-08"):
         _reset(clean_engine, strategy, 220)
     now = _monitor(clean_engine, strategy, 220)
     assert now.switch.drawdown == 0 and not now.open_trips
@@ -164,7 +178,7 @@ def test_only_a_person_with_a_reason_ends_the_block(
         assert _check(clean_engine, strategy, session).record.decision.outcome == "vetoed"
 
 
-def test_each_of_several_trips_needs_its_own_reset(clean_engine: Engine) -> None:
+def test_one_recovery_ends_several_trips(clean_engine: Engine) -> None:
     _store_all(clean_engine, _moving((171, 230, -0.005)))
     one, other = _strategy(), _strategy(risk_aversion=4.0)
     assert _decide(clean_engine, one, 160).outcome == "accepted"
@@ -173,55 +187,90 @@ def test_each_of_several_trips_needs_its_own_reset(clean_engine: Engine) -> None
     known, late = _monitor(clean_engine, other, 235).open_trips
     assert known == early and early.session < late.session
     assert _monitor(clean_engine, one, 235).switch.trip == late.trip
-    listed = ", ".join(f"{trip.trip_key} of {trip.session.date()}" for trip in (early, late))
-    for given in ({}, {"trip_key": "0" * 64}):
-        with pytest.raises(ValueError, match=f"name one of the open trips with --trip: {listed}"):
-            _reset(clean_engine, one, 240, **given)
-    assert _count(clean_engine, kill_switch_resets) == 0
 
-    assert _reset(clean_engine, one, 240, trip_key=early.trip_key).trip == early
-    # The strategy that was reset is blocked by the other one, and counts its own drawdown anew.
-    decision = _decide(clean_engine, one, 240)
-    assert _broken(decision) == ["kill_switch"]
-    assert _rule(decision, "kill_switch").measured == 0
-    assert _reset(clean_engine, one, 240, reason="Both reviewed").trip == late
-    assert not _monitor(clean_engine, other, 240).open_trips
+    recovery = _reset(clean_engine, one, 240, reason="Both reviewed")
+    assert [record.trip for record in recovery.resets] == [early, late]
+    assert _count(clean_engine, kill_switch_resets) == 2
+    for strategy in (one, other):
+        now = _monitor(clean_engine, strategy, 240)
+        assert not now.open_trips and now.switch.drawdown == 0
 
 
-def test_commands_trip_and_reset_the_kill_switch(
+def test_commands_follow_the_account_and_recover_trading(
     clean_engine: Engine,
     database_url: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """The account holds equal parts of all ETFs. After ten bad days everything is sold."""
+
     closes = _closes()
     returns = _noise(seed=1, sessions=len(closes), volatility=0.002)
     returns[-20:-10] -= 0.02
     _configure_commands(clean_engine, database_url, monkeypatch, returns)
+    bought, now = "2026-10-30T20:00:00Z", "2026-12-04T21:00:00Z"
+    first = closes.index(datetime.fromisoformat(bought))
+    growth = np.exp(returns[first + 1 :].mean(axis=1).cumsum())
+    values = 1e6 * np.concatenate([[1.0], growth])
+    held = {"share": 1.0}
+
+    def read_account(_: Engine, as_of: datetime) -> AccountHistory | None:
+        """The account from ``bought`` on. Storing and trading it have their own tests."""
+
+        known = tuple(close for close in closes[first:] if close <= as_of)
+        if not known or not TradingStateRepository(clean_engine).current():
+            return None
+        value = float(values[len(known) - 1])
+        invested = held["share"] * value
+        positions = {item: invested / len(ids) for item in ids} if invested else {}
+        return AccountHistory(known, values[: len(known)], positions, value - invested)
+
+    monkeypatch.setattr(risk_cli, "read_account", read_account)
+    monkeypatch.setattr(
+        risk_cli, "Gate", lambda *_: Mock(compare_books=tuple, enforce=lambda _: ())
+    )
 
     def run(command: str, as_of: str, *arguments: str, code: int = 0) -> dict[str, Any]:
         assert risk_cli.main([command, "--as-of", as_of, *arguments]) == code
         printed: dict[str, Any] = json.loads(capsys.readouterr().out)
         return printed
 
-    bought, now = "2026-10-30T20:00:00Z", "2026-12-04T21:00:00Z"
     assert portfolio_cli.main(["--as-of", bought]) == 0
-    capsys.readouterr()
+    optimized = json.loads(capsys.readouterr().out)
+    stored = PortfolioRepository(clean_engine).load(optimized["portfolio_key"])
+    ids = stored.problem.instrument_ids
     run("check", bought)
-    monitored = run("monitor", bought)
-    assert (monitored["weights"], monitored["blocked"]) == (None, False)
+    # Accepted but never sent: without an account nothing is held.
+    monitored = run("monitor", now)
+    assert (monitored["weights"], monitored["trading_state"]) == (None, None)
+    with TradingStateRepository(clean_engine).locked() as locked:
+        locked.append("opened", closes[first], "The account was opened")
+    assert run("monitor", bought)["trading_state"]["state"] == "active"
 
     blocked = run("monitor", now, code=1)
     (trip,) = blocked["open_trips"]
-    assert blocked["blocked"] and trip["family_key"] == blocked["family_key"]
+    assert blocked["blocked"] and trip["family_key"] == ACCOUNT_KEY
+    assert blocked["trading_state"]["cause"] == "kill_switch"
     assert sum(blocked["weights"].values()) == pytest.approx(1, abs=1e-5)
-    assert blocked["drawdown"] > trip["drawdown"] > 0.15
-    # The close of December 7 is missing, so nobody knows how large the loss is by then.
+    assert blocked["drawdown"] > 0.15 and trip["drawdown"] > 0.15
+
     person = ("--person", "A. Person", "--reason", "Losses reviewed")
-    for command in (["monitor"], ["reset", *person]):
+    confirmed = (*person, "--confirm", "RESUME TRADING")
+    # The close of December 7 is missing, so nobody knows how large the loss is by then.
+    for command in (["monitor"], ["reset", *confirmed]):
         with pytest.raises(ValueError, match="1 sessions disagree with the XNYS calendar"):
             risk_cli.main([*command, "--as-of", "2026-12-07T21:00:00Z"])
-    reset = run("reset", now, *person)
-    assert (reset["reset"], reset["blocked"]) == (trip, False)
+    with pytest.raises(ValueError, match="to confirm, type exactly"):
+        risk_cli.main(["reset", "--as-of", now, *person, "--confirm", "yes"])
+    refused = run("reset", now, *confirmed, code=1)
+    assert not refused["recovered"] and not refused["findings"][0]["met"]
+    assert _count(clean_engine, kill_switch_resets) == 0
+    assert run("monitor", now, code=1)["trading_state"]["state"] == "halted"
+
+    held["share"] = 0.0
+    recovered = run("reset", now, *confirmed)
+    assert recovered["recovered"] and recovered["reset"] == [trip]
+    assert recovered["trading_state"]["cause"] == "recovery"
     after = run("monitor", now)
     assert (after["blocked"], after["drawdown"], after["open_trips"]) == (False, 0.0, [])
+    assert after["trading_state"]["state"] == "active"

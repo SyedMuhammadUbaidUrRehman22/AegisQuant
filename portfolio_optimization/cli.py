@@ -7,10 +7,13 @@ import json
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import partial
 
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 
 from config import load_settings
+from execution_engine.persistence import read_account
+from portfolio_optimization.contracts import FloatArray
 from portfolio_optimization.service import configured_strategy, run_portfolio
 from risk_engine.persistence import RiskRepository
 
@@ -25,6 +28,26 @@ def _aware_datetime(value: str) -> datetime:
     if parsed.tzinfo is None:
         raise argparse.ArgumentTypeError("timestamp must include a UTC offset")
     return parsed
+
+
+def _held_weights(
+    engine: Engine, cutoff: datetime, instrument_ids: tuple[int, ...]
+) -> FloatArray | None:
+    """What the simulated account holds at ``cutoff``, None if nothing or if it was never opened."""
+
+    account = read_account(engine, cutoff)
+    if account is None:
+        return None
+    if account.sessions[-1] != cutoff:
+        raise ValueError(
+            f"the account was last settled for {_text(account.sessions[-1])}, so its holdings at "
+            f"{_text(cutoff)} are unknown; run `python -m execution_engine settle` first"
+        )
+    return account.weights(instrument_ids)
+
+
+def _text(stamp: datetime) -> str:
+    return stamp.astimezone(UTC).isoformat()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -48,6 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             strategy,
             as_of=arguments.as_of,
             is_accepted=RiskRepository(engine).is_accepted,
+            held_weights=partial(_held_weights, engine),
         )
     finally:
         engine.dispose()
@@ -59,10 +83,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         json.dumps(
             {
                 "portfolio_key": record.portfolio_key,
-                "as_of": record.as_of.astimezone(UTC).isoformat(),
-                "previous_as_of": (
-                    None if previous is None else previous.astimezone(UTC).isoformat()
-                ),
+                "as_of": _text(record.as_of),
+                "previous_as_of": None if previous is None else _text(previous),
                 "created": run.created,
                 "risk_estimate": regimes.risk_estimate,
                 "fallback_reason": regimes.fallback_reason,
