@@ -67,6 +67,11 @@ class SnapshotStore:
                 temporary_path = Path(temporary.name)
             try:
                 temporary_path.replace(destination)
+            except PermissionError:
+                # Windows refuses this while another load puts the same file there. Every reader
+                # checks its content.
+                if not destination.exists():
+                    raise
             finally:
                 temporary_path.unlink(missing_ok=True)
 

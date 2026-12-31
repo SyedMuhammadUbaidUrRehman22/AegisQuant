@@ -33,6 +33,30 @@ def test_snapshot_is_content_addressed_and_idempotent(tmp_path: object) -> None:
     assert store.read(first)["source_symbol"] == "SPY"
 
 
+@pytest.mark.parametrize("other_writer", [True, False])
+def test_only_another_writer_of_the_same_file_excuses_a_refused_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other_writer: bool
+) -> None:
+    """Windows refuses the second of two loads that write the same file at the same moment."""
+
+    batch = source_batch((source_row(date(2024, 1, 2)),))
+    replace = Path.replace
+
+    def refuse(self: Path, target: Path) -> None:
+        if other_writer:
+            replace(self, target)
+        raise PermissionError("Access is denied")
+
+    monkeypatch.setattr(Path, "replace", refuse)
+    store = SnapshotStore(tmp_path)
+    if other_writer:
+        assert store.read_batch(store.write(batch)) == batch
+    else:
+        with pytest.raises(PermissionError):
+            store.write(batch)
+    assert len([path for path in tmp_path.rglob("*") if path.is_file()]) == other_writer
+
+
 def test_snapshot_read_rejects_corrupted_content(tmp_path: object) -> None:
     from pathlib import Path
 
