@@ -785,11 +785,14 @@ WRITES = {
 
 
 def _modules() -> Iterator[tuple[str, ast.Module]]:
-    """Every module of the repository but the tests and the evaluation of Stage 8."""
+    """Every module of the repository but the tests and the evaluation of Stage 8.
+
+    `pip install .` leaves copies of the packages in `build/`, which are not modules of their own.
+    """
 
     for path in sorted(ROOT.glob("*/**/*.py")) + sorted(ROOT.glob("*.py")):
         name = path.relative_to(ROOT).as_posix()
-        if name.startswith((".", "tests/", "execution_engine/evaluation/")):
+        if name.startswith((".", "build/", "tests/", "execution_engine/evaluation/")):
             continue
         yield name, ast.parse(path.read_text(encoding="utf-8"), name)
 
