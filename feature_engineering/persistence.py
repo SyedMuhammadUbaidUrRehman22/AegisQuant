@@ -103,10 +103,12 @@ class FeatureRepository:
         *,
         registry: FeatureRegistry | None = None,
         start: datetime | None = None,
+        instrument_ids: Sequence[int] | None = None,
     ) -> tuple[RowMapping, ...]:
         """Read only current registered definitions available by the requested instant.
 
-        ``start`` leaves out all bars that end before it, for callers that need no longer history.
+        ``start`` leaves out all bars that end before it, for callers that need no longer history,
+        and ``instrument_ids`` all other instruments.
         """
 
         if as_of != as_of or as_of.utcoffset() is None:
@@ -130,6 +132,8 @@ class FeatureRepository:
         )
         if start is not None:
             statement = statement.where(feature_values.c.bar_end_at >= start)
+        if instrument_ids is not None:
+            statement = statement.where(feature_values.c.instrument_id.in_(instrument_ids))
         # Explicit disjunction avoids returning obsolete feature versions or hashes.
         statement = statement.where(
             or_(

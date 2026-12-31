@@ -9,11 +9,10 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from functools import partial
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import create_engine
 
 from config import load_settings
-from execution_engine.persistence import read_account
-from portfolio_optimization.contracts import FloatArray
+from execution_engine.persistence import read_held_weights
 from portfolio_optimization.service import configured_strategy, run_portfolio
 from risk_engine.persistence import RiskRepository
 
@@ -28,22 +27,6 @@ def _aware_datetime(value: str) -> datetime:
     if parsed.tzinfo is None:
         raise argparse.ArgumentTypeError("timestamp must include a UTC offset")
     return parsed
-
-
-def _held_weights(
-    engine: Engine, cutoff: datetime, instrument_ids: tuple[int, ...]
-) -> FloatArray | None:
-    """What the simulated account holds at ``cutoff``, None if nothing or if it was never opened."""
-
-    account = read_account(engine, cutoff)
-    if account is None:
-        return None
-    if account.sessions[-1] != cutoff:
-        raise ValueError(
-            f"the account was last settled for {_text(account.sessions[-1])}, so its holdings at "
-            f"{_text(cutoff)} are unknown; run `python -m execution_engine settle` first"
-        )
-    return account.weights(instrument_ids)
 
 
 def _text(stamp: datetime) -> str:
@@ -71,7 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             strategy,
             as_of=arguments.as_of,
             is_accepted=RiskRepository(engine).is_accepted,
-            held_weights=partial(_held_weights, engine),
+            held_weights=partial(read_held_weights, engine),
         )
     finally:
         engine.dispose()

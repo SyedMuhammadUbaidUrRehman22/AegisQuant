@@ -190,11 +190,14 @@ def test_the_account_must_add_up_to_its_value() -> None:
 
 
 def test_the_history_of_the_account_is_in_dollars() -> None:
-    empty = {"instrument_id": None, "quantity": None, "price": None}
-    first = [_row({"session": CLOSE - timedelta(days=1), "cash": Decimal(60)}, empty, value=60)]
-    history = _history([_account(first), _account(_close())])
+    first = _row(session=CLOSE - timedelta(days=1), cash=Decimal(60), worth=0, value=Decimal(60))
+    last = _row(session=CLOSE, cash=Decimal(20), worth=Decimal(30), value=Decimal(50))
+    history = _history([first, last], _account(_close()))
     assert history.values.tolist() == [60.0, 50.0]
     assert (history.positions, history.cash) == ({1: 21.0, 2: 9.0}, 20.0)
+    first.worth = Decimal("0.0001")
+    with pytest.raises(ValueError, match=r"2026-12-03 adds up to 60\.0001 instead of 60"):
+        _history([first, last], _account(_close()))
 
 
 def test_the_broker_record_is_verified_with_its_place() -> None:

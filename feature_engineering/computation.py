@@ -173,9 +173,17 @@ def _correlation(
 
 
 def compute_features(
-    bars: pd.DataFrame, *, as_of: datetime, registry: FeatureRegistry | None = None
+    bars: pd.DataFrame,
+    *,
+    as_of: datetime,
+    registry: FeatureRegistry | None = None,
+    start: datetime | None = None,
 ) -> tuple[FeatureObservation, ...]:
-    """Compute the registered set with vectorized observed-session panels."""
+    """Compute the registered set with vectorized observed-session panels.
+
+    ``start`` leaves out the observations of bars that end before it. They are computed all the
+    same, so the values of the others are the same to the last digit.
+    """
 
     cutoff = pd.Timestamp(as_of)
     if pd.isna(cutoff) or cutoff.tzinfo is None:
@@ -216,6 +224,8 @@ def compute_features(
                 warmup_masks[definition.name],
             ) = _correlation(frame, computed[dependency], missing_masks[dependency], definition)
 
+    wanted = np.full(len(frame), True) if start is None else (frame["bar_end_at"] >= start)
+    identities = frame.loc[wanted, ["instrument_id", "bar_end_at"]]
     observations: list[FeatureObservation] = []
     for definition in definitions:
         definition_hash = definition.definition_hash
@@ -232,7 +242,11 @@ def compute_features(
         )
         # Only serialization loops over output rows; numerical calculations above are batched.
         for instrument_id, timestamp, raw, reason in zip(
-            frame["instrument_id"], frame["bar_end_at"], values_array, reasons, strict=True
+            identities["instrument_id"],
+            identities["bar_end_at"],
+            values_array[wanted],
+            reasons[wanted],
+            strict=True,
         ):
             instant = timestamp.to_pydatetime()
             observations.append(

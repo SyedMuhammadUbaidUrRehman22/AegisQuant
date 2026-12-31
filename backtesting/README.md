@@ -1,8 +1,8 @@
 # Backtesting
 
-Stage 9 will run the whole system over its full history, date by date, and check that no step sees
-the future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). Until now
-the prices can be loaded and the forecasts made; the run itself is not built yet.
+Stage 9 runs the whole system over its full history, date by date, and checks that no step sees the
+future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The run is
+built; the leakage tests, the report and the full run on real prices are still to come.
 
 - `contracts.py`: the nine steps of a decision date, what each one records, and what a leak is.
 - `evaluation/protocol.py`: the locked dates, raw files and numbers.
@@ -10,6 +10,11 @@ the prices can be loaded and the forecasts made; the run itself is not built yet
 - `harness/forecasts.py`: the volatility forecasts as they would have been made at the time. It
   needs the optional `ml` extra (PyTorch, see the root README).
 - `harness/strategies.py`: the strategies of Stage 6, and `forecast`.
+- `harness/runner.py`: the run itself. It calls the code of every stage and calculates nothing.
+- `harness/recovery.py`: the rule that stands in for a person after a trip of the kill switch.
+- `harness/records.py`: what is stored about each step, see the
+  [data dictionary](../docs/stage_9_data_dictionary.md).
+- `tables.py`: the table of these records.
 - `reports/`: generated reports, ignored by Git.
 
 ## Load the prices
@@ -38,6 +43,38 @@ stops with an error, and never repairs or deletes anything, if
 - the returns are not those of the earlier stages.
 
 To start from nothing, delete the database `aegisquant_backtest` yourself.
+
+## Run
+
+```bash
+python -m backtesting run
+```
+
+This loads the prices as above, if they are not there yet, and works through the 166 decision dates.
+On each, it does what a person would do with the commands of Stages 1 to 8, and stores what they
+store. It then settles the account up to 2026-11-13. It needs the `ml` extra (PyTorch) for the
+forecasts. From a trial with the first six dates, the whole run should take a little over an hour on
+a laptop.
+
+**It can be stopped at any time**, also by switching the computer off. Run the same command again,
+and it goes on with the first step that has no record. The result is the same as without the
+interruption.
+
+Each date prints one line with the steps that did not go as usual. At the end, the command prints
+how often each step was `done`, `fallback` or `blocked`, and a `records_hash`. Two runs with the
+same hash did the same on every date. No return is printed, because the protocol evaluates the full
+run only once.
+
+It stops with an error if
+
+- the database holds a run with other settings or other dates,
+- another run is still working on it,
+- our books differ from those of the simulated broker,
+- trading was halted by something other than the kill switch,
+- a stage cannot do its work, for example because a price is missing.
+
+What was stored before stays. Started again, the run stops at the same place until the cause is
+gone.
 
 ## Forecasts without hindsight
 

@@ -19,6 +19,7 @@ from monte_carlo.calibration import (
     estimate_market_parameters,
     read_return_panel,
 )
+from monte_carlo.service import read_calibration
 from regime_detection.persistence import RegimeRepository
 from regime_detection.service import materialize_regimes, model_family
 from tests.integration.test_stage3_materialization import (
@@ -100,3 +101,24 @@ def test_stored_features_and_regimes_become_point_in_time_parameters(clean_engin
         == (estimate_market_parameters(panel).parameters.covariance[0, 0])
     )
     assert calibrate(replayed).parameters.regimes[1].covariance[0, 0] == stressed
+
+
+@pytest.mark.database
+def test_the_service_reads_the_same_returns_without_everything_else(clean_engine: Engine) -> None:
+    """It asks only for the returns of its instruments, which is much faster over many years."""
+
+    ids = {symbol: _seed(clean_engine, symbol) for symbol in ("SPY", "QQQ")}
+    as_of = _bar_end(AS_OF_SESSION)
+    market = read_calibration(
+        clean_engine,
+        as_of=as_of,
+        symbols=("QQQ",),
+        lookback_sessions=150,
+        drift="zero",
+        regime_conditioning=False,
+        regime_config=TWO_STATES,
+        regime_symbol="SPY",
+        calendar=None,
+    )
+    assert market.panel.instrument_ids == (ids["QQQ"],)
+    assert market.panel.data_hash == _panel(clean_engine, ids["QQQ"], as_of).data_hash

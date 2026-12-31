@@ -8,6 +8,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import Connection, engine_from_config, pool
 
+from backtesting import tables as backtest_tables
 from config.settings import get_settings
 from data_pipeline.schema.tables import metadata
 from execution_engine import tables as execution_tables
@@ -26,6 +27,7 @@ _ = (
     portfolio_tables,
     risk_tables,
     execution_tables,
+    backtest_tables,
 )
 
 alembic_config = context.config

@@ -8,7 +8,7 @@ raises ``ValueError``.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -55,6 +55,7 @@ from execution_engine.tables import (
     liquidations,
     simulated_broker_states,
 )
+from monte_carlo.contracts import FloatArray
 from risk_engine.account import AccountHistory, Exposure
 from risk_engine.trading_state import Authorization
 
@@ -192,6 +193,14 @@ class ExecutionRepository:
         events = execution_order_events
         ended = select(events.c.order_key).where(events.c.position > 0)
         return self._load_orders(execution_orders.c.order_key.not_in(ended))
+
+    def known(self, order_keys: Collection[str]) -> frozenset[str]:
+        """Those of ``order_keys`` that we have an order for, whether it is open or not."""
+
+        if not order_keys:
+            return frozenset()
+        keys = execution_orders.c.order_key
+        return frozenset(self._connection.scalars(select(keys).where(keys.in_(order_keys))))
 
     def fills(self, order_key: str) -> tuple[Fill, ...]:
         """In the order in which they traded. Raises ``KeyError`` if there is no such order."""
@@ -430,16 +439,48 @@ def read_account(engine: Engine, as_of: datetime) -> AccountHistory | None:
 
     if as_of.utcoffset() is None:
         raise ValueError("as_of must be timezone-aware")
+    closes, held = account_values.c, account_positions.c
+    # This runs after every session, so the database adds up the positions of the earlier closes.
+    worth = func.coalesce(func.sum(held.quantity * held.price), 0).label("worth")
     with engine.connect() as connection:
-        accounts = _load_accounts(connection, account_values.c.session <= as_of)
-    return _history(accounts) if accounts else None
+        rows = connection.execute(
+            select(closes.session, closes.cash, closes.value, worth)
+            .select_from(account_values.outerjoin(account_positions))
+            .where(closes.session <= as_of)
+            .group_by(closes.session)
+            .order_by(closes.session)
+        ).all()
+        if not rows:
+            return None
+        # A stored close never changes, so this is still the last one of those above.
+        last = _load_accounts(connection, closes.session == rows[-1].session)[0]
+    return _history(rows, last)
 
 
-def _history(accounts: Sequence[AccountValue]) -> AccountHistory:
-    last = accounts[-1]
+def read_held_weights(
+    engine: Engine, cutoff: datetime, instrument_ids: tuple[int, ...]
+) -> FloatArray | None:
+    """What the account holds at ``cutoff``, None if nothing or if it was never opened."""
+
+    account = read_account(engine, cutoff)
+    if account is None:
+        return None
+    if account.sessions[-1] != cutoff:
+        raise ValueError(
+            f"the account was last settled for {utc_text(account.sessions[-1])}, so its holdings "
+            f"at {utc_text(cutoff)} are unknown; run `python -m execution_engine settle` first"
+        )
+    return account.weights(instrument_ids)
+
+
+def _history(rows: Sequence[Row[Any]], last: AccountValue) -> AccountHistory:
+    """``rows`` are all closes, each with the worth of its positions, and ``last`` the last one."""
+
+    for row in rows:
+        _require_sum(row.session, row.cash + row.worth, row.value)
     return AccountHistory(
-        sessions=tuple(account.session for account in accounts),
-        values=np.array([float(account.value) for account in accounts], dtype=np.float64),
+        sessions=tuple(row.session for row in rows),
+        values=np.array([float(row.value) for row in rows], dtype=np.float64),
         positions={
             item: float(quantity * last.prices[item])
             for item, quantity in last.books.positions.items()
@@ -477,12 +518,15 @@ def _account(rows: Sequence[Row[Any]]) -> AccountValue:
         )
     except ValueError as error:
         raise ValueError(f"stored account of {_day(close.session)} is invalid: {error}") from error
-    if account.value != close.value:
-        raise ValueError(
-            f"stored account of {_day(close.session)} adds up to {account.value} instead of "
-            f"{close.value}"
-        )
+    _require_sum(close.session, account.value, close.value)
     return account
+
+
+def _require_sum(session: datetime, total: Decimal, stored: Decimal) -> None:
+    if total != stored:
+        raise ValueError(
+            f"stored account of {_day(session)} adds up to {total} instead of {stored}"
+        )
 
 
 def _approval(row: Row[Any]) -> Approval:

@@ -215,25 +215,24 @@ def test_numpy_numbers_do_not_reach_the_fills_or_the_saved_broker() -> None:
 
 
 def test_orders_that_are_done_do_not_slow_down_a_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An order never leaves the record, and naming one means hashing it."""
+    """An order never leaves the record, and going through all of them means reading their keys."""
 
-    hashed: list[object] = []
-    real = contracts.content_key
+    named: list[Order] = []
 
-    def count(payload: dict[str, object]) -> str:
-        hashed.append(payload)
-        return real(payload)
+    def key(order: Order) -> str:
+        named.append(order)
+        return contracts.content_key(order.to_json())
 
-    def hashes_of_a_session(done: int) -> int:
+    def keys_read_in_a_session(done: int) -> int:
         old = [OrderState(_order("buy", 1, source=n + 1), 1, "filled") for n in range(done)]
         broker = SimulatedBroker(SETTINGS, Books(Decimal(1_000_000), {}), old)
         broker.submit(_order("buy", 100))
-        hashed.clear()
+        named.clear()
         _trade(broker, _bar())
-        return len(hashed)
+        return len(named)
 
-    monkeypatch.setattr(contracts, "content_key", count)
-    assert hashes_of_a_session(50) == hashes_of_a_session(0) > 0
+    monkeypatch.setattr(Order, "order_key", property(key))
+    assert keys_read_in_a_session(50) == keys_read_in_a_session(0) > 0
 
 
 @pytest.mark.parametrize("risk_aversion", [1e-7, 1e-6, 1e-4])

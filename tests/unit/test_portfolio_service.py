@@ -10,6 +10,7 @@ import pytest
 
 from config import load_settings
 from config.settings import Settings
+from execution_engine import persistence
 from monte_carlo.calibration import ReturnPanel
 from portfolio_optimization import cli, service
 from portfolio_optimization.contracts import (
@@ -147,21 +148,24 @@ def _account(session: datetime) -> AccountHistory:
     return AccountHistory((session,), np.array([1000.0]), {3: 250.0, 7: 600.0}, 150.0)
 
 
-def test_command_reads_the_holdings_at_the_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_holdings_are_those_at_the_cutoff(monkeypatch: pytest.MonkeyPatch) -> None:
     read = Mock(return_value=_account(AS_OF))
-    monkeypatch.setattr(cli, "read_account", read)
+    monkeypatch.setattr(persistence, "read_account", read)
     engine = Mock()
-    held = cli._held_weights(engine, AS_OF, (7, 3))
+    held = persistence.read_held_weights(engine, AS_OF, (7, 3))
     read.assert_called_once_with(engine, AS_OF)
     np.testing.assert_array_equal(held, [0.6, 0.25])
     read.return_value = None
-    assert cli._held_weights(engine, AS_OF, (7, 3)) is None
+    assert persistence.read_held_weights(engine, AS_OF, (7, 3)) is None
 
 
-def test_command_stops_if_the_account_is_not_settled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "read_account", lambda *_: _account(AS_OF - timedelta(days=1)))
+def test_the_holdings_are_unknown_until_the_account_is_settled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = _account(AS_OF - timedelta(days=1))
+    monkeypatch.setattr(persistence, "read_account", lambda *_: before)
     with pytest.raises(ValueError, match="run `python -m execution_engine settle` first"):
-        cli._held_weights(Mock(), AS_OF, (7, 3))
+        persistence.read_held_weights(Mock(), AS_OF, (7, 3))
 
 
 def _install(
@@ -203,7 +207,7 @@ def test_command_runs_the_configured_strategy_and_prints_it(
     )
     # The command always starts from the account, here one that was never opened.
     read = Mock(return_value=None)
-    monkeypatch.setattr(cli, "read_account", read)
+    monkeypatch.setattr(persistence, "read_account", read)
     assert held_weights(AS_OF, (7, 3)) is None
     read.assert_called_once_with(engine, AS_OF)
     regime = settings.regime_detection

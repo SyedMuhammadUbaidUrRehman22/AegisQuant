@@ -45,11 +45,15 @@ trip, until trading goes on:
 | At the close | The rule |
 | --- | --- |
 | An ETF is above its limit of 25% | Sells it down to 22.5% of the account and waits for the next date |
-| No ETF is | Asks for the recovery. If the engine allows it, the portfolio of this date is traded |
+| No ETF is | Asks for the recovery. If the engine allows it, trading goes on with the portfolio of the next date |
 
 - **The engine still decides** by its usual conditions, about the sale and about the recovery. What
   it refuses is tried again on the next date.
 - **Portfolios** are made, judged and stored during a halt too, but not traded.
+- **Corrected on 2026-12-31**, while the runner was built and before any result of a run on real
+  prices was known: this said that the portfolio of the same date is traded after a recovery. The
+  engine refuses that, because it only trades what was decided after the recovery. The engine stays
+  as it is, and the accounts in memory follow the same rule.
 - **Not independent of earlier results:** the 63 sessions are the rule of Stages 7 and 8. The sale
   was added after seeing Stage 8's replay, where `DIA`, at 25% to 28% of the account, kept `ewma`
   from trading for three and a half years.

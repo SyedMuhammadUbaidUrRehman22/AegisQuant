@@ -462,7 +462,7 @@ class _Desk:
             reason = f"the kill switch tripped on {_day(trips[-1].session)}"
             self.locked.append("kill_switch", session, reason, trip_key=trips[-1].trip_key)
             self.note_state()
-        known = {item.order.order_key for item in self.records.orders()}
+        known = self.records.known([item.order.order_key for item in self.open_orders])
         running = self.records.open_liquidation()
         own = None if running is None else running.liquidation_key
 
