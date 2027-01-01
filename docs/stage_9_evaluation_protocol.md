@@ -97,6 +97,10 @@ For every strategy, after costs, over the whole time, the COVID crash and 2022:
 - **Uncertainty:** 95% intervals for the Sharpe and the Sortino ratio, from Stage 6's block
   bootstrap. On made-up returns with changing volatility they held the true ratio 94% of the time.
   A worst drawdown happens once, so it gets no interval.
+- **Made precise on 2027-01-01**, while the report was built and before any result on real prices
+  was known: the intervals and the deflated Sharpe ratio are only given for the whole time. The
+  COVID crash is 51 sessions, which are fewer than three blocks of 21, and 2022 is twelve. An
+  interval from so few blocks would look more certain than it is.
 - **The best of eight looks better than it is.** The [deflated Sharpe ratio][deflated] corrects for
   that. It is the confidence that the true ratio is above 0.39, which is what the best of eight
   strategies without any skill would reach by luck over this time. The eight are similar, so this is
@@ -209,6 +213,9 @@ Good returns are not a condition, and neither is the result of the shuffle test 
 - **One schedule of dates.** Other days would give other results.
 - **The rule after a trip is an assumption.** It never sells to lower the risk of the account as a
   whole, so a halt can last as long as the drawdown stays above 15% and the one-day VaR above 1.25%.
+  It also lasts as long as an ETF is above its limit and the engine refuses the sale, because the
+  account would lose more without it. This was found on a made-up market on 2027-01-01. The rule
+  stays as it is.
 - **The shifted runs are not independent,** because the signal changes slowly. This does not make
   the test find more than it should, but it makes a p-value near 5% less certain than 1,000 runs
   suggest.

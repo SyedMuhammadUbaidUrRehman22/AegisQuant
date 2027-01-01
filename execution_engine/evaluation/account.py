@@ -194,7 +194,7 @@ def follow(
         raise ValueError("a run with a kill switch needs the rules of the risk engine")
     first, delay = decisions[0], stage_6.EXECUTION_DELAY_SESSIONS
     stop = decisions[-1] + delay + 1 + stage_6.HOLDING_SESSIONS
-    account = _Account(market, settings, rules, after_trip, trade, first)
+    account = Account(market, settings, rules, after_trip, trade, first)
     for session in range(first, stop):
         if session > first:
             account.settle(session)
@@ -204,8 +204,8 @@ def follow(
 
 
 @dataclass
-class _Account:
-    """The account while it is being followed.
+class Account:
+    """The account while it is being followed. Stage 9 builds on it, with a rule of its own.
 
     ``ours`` and ``open_orders`` are the books that we keep ourselves, from what the broker reports.
     ``open_orders`` also holds orders that were just filled or cancelled, until nothing is open.
@@ -217,6 +217,8 @@ class _Account:
     after_trip: protocol.AfterTrip
     trade: Trade
     first: int
+    max_drawdown: float = protocol.RISK.max_drawdown
+    recovery_after_sessions: int = protocol.RECOVERY_AFTER_SESSIONS
 
     broker: SimulatedBroker = field(init=False)
     ours: Books = field(init=False)
@@ -400,7 +402,7 @@ class _Account:
 
         stamp, blocked = self.market.panel.sessions[session], self.switch.trip is not None
         daily = float(self.values[session] / self.values[session - 1]) - 1.0
-        self.switch = self.switch.after_close(stamp, daily, protocol.RISK.max_drawdown)
+        self.switch = self.switch.after_close(stamp, daily, self.max_drawdown)
         trip = self.switch.trip
         if trip is None or blocked:
             return
@@ -460,7 +462,7 @@ class _Account:
         """Trading goes on if enough time has passed since the trip and the engine allows it."""
 
         trip = self.switch.trip
-        waited = session - self.tripped_at >= protocol.RECOVERY_AFTER_SESSIONS
+        waited = session - self.tripped_at >= self.recovery_after_sessions
         if self.rules is None or trip is None or self.state.state != "halted" or not waited:
             return
         drawdown = trip.drawdown_since(self.values[self.tripped_at : session + 1])

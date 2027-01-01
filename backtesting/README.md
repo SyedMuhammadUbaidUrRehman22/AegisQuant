@@ -1,12 +1,15 @@
 # Backtesting
 
 Stage 9 runs the whole system over its full history, date by date, and checks that no step sees the
-future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The run and
-the leakage tests are built; the report, the shuffle test and the full run on real prices are still
+future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The run, the
+leakage tests and the report are built; the shuffle test and the full run on real prices are still
 to come.
 
 - `contracts.py`: the nine steps of a decision date, what each one records, and what a leak is.
 - `evaluation/protocol.py`: the locked dates, raw files and numbers.
+- `evaluation/accounts.py`: the eight strategies, each in an account in memory.
+- `evaluation/measures.py`: Sharpe ratio, Sortino ratio and the rest, and how far to trust them.
+- `evaluation/report.py`: the comparison and the files it writes.
 - `harness/prices.py`: the database of a run and its prices.
 - `harness/forecasts.py`: the volatility forecasts as they would have been made at the time. It
   needs the optional `ml` extra (PyTorch, see the root README).
@@ -108,6 +111,34 @@ finished parts are not repeated, and the comparison is between two versions of t
 The tests in `tests/integration/test_stage9_leakage.py` show on a made-up market that this finds
 leaks: four are built in on purpose, one at a time, and each is found on its first date and at its
 own step.
+
+## Compare the strategies
+
+```bash
+python -m backtesting report
+```
+
+This follows the eight strategies over the same dates, prices, costs and limits, each in an account
+of its own that is kept in memory. The database is only read. If the main run is not finished, it
+finishes it first.
+
+**Only evaluate the run on real prices once.** The command prints no result, only where the files
+are. It writes them to `backtesting/reports/`, over those of an earlier report:
+
+| File | Content |
+| --- | --- |
+| `report.md` | The tables of the protocol, to read |
+| `report.json` | The same, with all digits and with the exposure by year for every strategy |
+| `daily.csv` | For every strategy and close: the value of the account, the shares in equity, bond, commodity and cash, and the one-day VaR at 99% |
+
+- **The comparison checks itself.** The account of `regime` in memory must have the value of the one
+  in the database at every close, to the cent. Otherwise the command stops and names the first day
+  that differs.
+- **What made it** stands at the top: the Git commit of the report and the one that loaded the
+  prices, the `data_hash` and the hash of the settings. It says so if the code has changes that are
+  not committed.
+- **It also stops** if a sale of the rule after a trip is still open at the next decision date. Only
+  very small volumes could cause that.
 
 ## Forecasts without hindsight
 

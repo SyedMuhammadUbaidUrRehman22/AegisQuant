@@ -229,8 +229,8 @@ def market(clean_engine: Engine) -> _Market:
     return _Market(clean_engine, _instruments(clean_engine, *SYMBOLS))
 
 
-def _backtest(market: _Market, settings: Settings, **changes: Any) -> Backtest:
-    strategy = Strategy(
+def _strategy(settings: Settings) -> Strategy:
+    return Strategy(
         symbols=SYMBOLS,
         lookback_sessions=160,
         settings=settings.portfolio_optimization,
@@ -241,11 +241,14 @@ def _backtest(market: _Market, settings: Settings, **changes: Any) -> Backtest:
         min_state_sessions=2,
         max_label_drift=100,
     )
+
+
+def _backtest(market: _Market, settings: Settings, **changes: Any) -> Backtest:
     arguments: dict[str, Any] = {
         "dates": DATES,
         "end": END,
         "load": market.load,
-        "strategy": strategy,
+        "strategy": _strategy(settings),
         "model_config": LSTM,
     }
     return Backtest(market.engine, settings, **(arguments | changes))

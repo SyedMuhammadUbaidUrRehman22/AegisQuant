@@ -60,7 +60,7 @@ def _source_digest(root: Path | None = None) -> str:
 
 
 @cache
-def _code_state() -> tuple[str, bool]:
+def code_state() -> tuple[str, bool]:
     """Return a Git revision or deterministic runtime-source digest and dirty state.
 
     It is found once per process, because a running process does not load changed code.
@@ -165,7 +165,7 @@ class IngestionService:
         now = (as_of or datetime.now(UTC)).astimezone(UTC)
         instrument = self._repository.get_instrument(request.canonical_symbol)
         calendar = SessionCalendar(instrument.calendar_code)
-        code_version, git_dirty = _code_state()
+        code_version, git_dirty = code_state()
         request_parameters: dict[str, object] = {
             "canonical_symbol": request.canonical_symbol,
             "source_symbol": instrument.source_symbol,
