@@ -1,8 +1,8 @@
 # Backtesting
 
 Stage 9 runs the whole system over its full history, date by date, and checks that no step sees the
-future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). Everything is
-built; the full run on real prices is still to come.
+future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The full
+run was made on 2027-01-01, see the [results](../docs/stage_9_evaluation_results.md).
 
 - `contracts.py`: the nine steps of a decision date, what each one records, and what a leak is.
 - `evaluation/protocol.py`: the locked dates, raw files and numbers.

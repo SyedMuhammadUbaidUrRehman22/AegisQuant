@@ -1912,3 +1912,30 @@ session during this audit. They were not changed or validated here.
 - **Not verified.** The volume and the price path within a day, the spread and the impact are
   assumptions. `aegis_research` was not running, so the evaluation read the raw price files without
   a database; their hash is that of Stage 6's results.
+
+## Stage 9 completion - 2027-01-01
+
+- **Scope.** A walk-forward run over 166 decision dates in a database of its own, with the commands
+  of Stages 1 to 8 and a record of every step (migration `20261231_12`), two more runs that find
+  leaks, a report on eight strategies, a test that gives the strategy the regime signal of other
+  days, and six commands. Data, dates, settings and the single test were fixed before any run on
+  real prices.
+- **Exit test.** Passed for all three points of the protocol. The run worked through all 166 dates
+  without anyone stepping in. The blind run (1,495 records) and the run with a changed future (783)
+  agree with it in every record, and all four planted leaks are found. On made-up markets, the
+  shuffle test found the signal in 17 of 20, and that of another market in 1 of 20.
+- **Regime signal.** No sign that its days matter for the Sharpe ratio: 492 of 1,000 runs with the
+  signal of other days did at least as well, p-value 0.493. All 1,000 were more volatile and
+  estimated their risk worse. So the signal is used and says something about risk, but it did not
+  pay off.
+- **Strategies.** `regime` made 6.81% a year after costs, with a Sharpe ratio of 0.65 and a worst
+  drawdown of 19.52%. No strategy is clearly better than luck: the best has 90%, and 95% is usual.
+  No default setting changes.
+- **Rule after a trip.** In the backtest, a fixed rule stands in for the person who decides after a
+  trip of the kill switch. It also sells down an ETF above its limit, so `ewma` was halted for four
+  and a half months from 2022-09-23 on, and not for three and a half years as in Stage 8's replay.
+- **Frozen.** Commit `4222d3f` made every result. Prices from 2027 on can be a first clean test. It
+  needs at least 252 sessions.
+- **Not verified.** Costs, spread and impact are still assumptions. 2008 is not covered, and only
+  ETFs that still exist are traded. All stages were built on these years, so the results describe
+  the past and predict nothing.
