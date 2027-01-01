@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -33,6 +34,8 @@ _QUIET = (
     "representation_learning",
     "risk_engine",
 )
+# Processes of the shuffle test. Each needs about 300 MB of memory.
+_PROCESSES = 3
 
 
 @contextmanager
@@ -134,7 +137,55 @@ def _report(settings: Settings) -> dict[str, Any]:
     return loaded | {"settings_hash": done.settings_hash, "code": done.code, "files": files}
 
 
-COMMANDS = {"load": _load, "run": _run, "leaks": _leaks, "report": _report}
+def _shuffle(settings: Settings) -> dict[str, Any]:
+    from backtesting.evaluation import protocol, report, shuffle_report
+    from backtesting.harness.runner import Backtest, protocol_dates
+
+    dates, end = protocol_dates()
+    _one_thread_per_process()
+    with _database(settings) as (engine, loaded):
+        # It does nothing if the run is finished.
+        Backtest(engine, settings, dates=dates, end=end).run()
+        done = shuffle_report.shuffle_run(
+            engine,
+            settings,
+            strategy=configured_strategy(settings),
+            returns=check_returns(engine, settings.monte_carlo.instruments),
+            dates=dates,
+            shifts=protocol.signal_shifts(protocol.SHIFTS),
+            workers=_PROCESSES,
+        )
+    files = shuffle_report.write_shuffle(done, report.OUTPUT_DIR)
+    return loaded | {"settings_hash": done.settings_hash, "code": done.code, "files": files}
+
+
+def _shuffle_check(_: Settings) -> dict[str, Any]:
+    from backtesting.evaluation.made_up_markets import check_shuffle_test
+
+    _one_thread_per_process()
+    done = check_shuffle_test(workers=_PROCESSES)
+    return {
+        "markets": len(done.own_signal),
+        "found_with_own_signal": done.found,
+        "found_with_other_signal": done.found_by_chance,
+        "passed": done.passed,
+    }
+
+
+def _one_thread_per_process() -> None:
+    """For the processes that are started from now on. They would all use every core otherwise."""
+
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+
+
+COMMANDS = {
+    "load": _load,
+    "run": _run,
+    "leaks": _leaks,
+    "report": _report,
+    "shuffle": _shuffle,
+    "shuffle-check": _shuffle_check,
+}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -152,11 +203,17 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "report", help="compare the eight strategies over the finished run, and write the results"
     )
+    commands.add_parser(
+        "shuffle", help="give the strategy the regime signal of other days, and write the results"
+    )
+    commands.add_parser(
+        "shuffle-check", help="test on made-up markets whether the shuffle test works"
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run one command. It returns 0, 1 if a leak was found, or raises."""
+    """Run one command. It returns 0, 1 if a leak was found or a check failed, or raises."""
 
     arguments = _parser().parse_args(argv)
     settings = load_settings()
@@ -167,4 +224,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     done = COMMANDS[arguments.command](settings)
     print(json.dumps(done, sort_keys=True))
     tests = done.get("leakage_tests", {}).values()
-    return int(any(test["first_difference"] is not None for test in tests))
+    leak = any(test["first_difference"] is not None for test in tests)
+    return int(leak or not done.get("passed", True))

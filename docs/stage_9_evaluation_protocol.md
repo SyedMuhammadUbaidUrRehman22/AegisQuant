@@ -146,6 +146,21 @@ How often this test finds something was tried on made-up markets, with 99 shifts
   They show that the signal is used and says something about risk. The Sharpe ratio shows whether
   that paid off.
 
+**Made precise on 2027-01-01,** while the test was built and before any result on real prices was
+known:
+
+- **Two regimes:** the shipped settings have exactly two, so the calm one gets the rest of the
+  probability. Any other number is refused.
+- **Signal of a session:** it comes from the risk estimate that Stage 6 would have made at that
+  close. So does the decision which regime is the volatile one.
+- **Unusable regimes** mean normal risk, as in Stage 6. This holds for a decision whose own regimes
+  are unusable, and for one that gets its signal from a session without usable regimes.
+- **Error of the risk estimate:** what happened is the root of the sum of equal weight's squared
+  daily returns over the 21 sessions in which the portfolio is held.
+- **Made-up markets:** the numbers describe daily log returns, every market begins in the calm
+  regime, and cash earns nothing. The seeds are 9001 to 9020 with their own signal, and 9021 to 9040
+  with the signal of the markets 9041 to 9060.
+
 **The test is tested too,** on made-up markets with 12 stocks and 8 bonds, normally distributed
 returns and the numbers in `protocol.py`. The volatile regime lasts 40 sessions on average, and
 stocks lose 40% a year in it. The signal is the probability that follows from the returns of one
@@ -219,6 +234,13 @@ Good returns are not a condition, and neither is the result of the shuffle test 
 - **The shifted runs are not independent,** because the signal changes slowly. This does not make
   the test find more than it should, but it makes a p-value near 5% less certain than 1,000 runs
   suggest.
+
+- **The counts for volatility and for the error of the risk estimate are not p-values.** With the
+  signal of another market, chance should give 9.5 of 19 on average. The Sharpe ratio had 10.3, but
+  volatility 14.7 and the error 5.8. Both regimes then look almost equally risky, so the name
+  "volatile" moves from one to the other, and the shifted runs carry slightly more extra risk. The
+  effect is tiny: a volatility of 11.01% instead of 10.95%. Found in the check on made-up markets on
+  2027-01-01, and explained from 3 of the 40.
 
 [deflated]: https://papers.ssrn.com/abstract=2460551
 [duan]: https://doi.org/10.2307/2288126

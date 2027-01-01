@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -78,6 +79,82 @@ def test_a_run_reports_outcomes_and_no_result(
         "settled_through": "2026-11-13",
         "settings_hash": settings_hash(settings),
         "outcomes": {"prices": {"done": 1}, "orders": {"blocked": 1}},
+    }
+
+
+def test_the_shuffle_test_runs_on_a_finished_run_with_the_locked_shifts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    pytest.importorskip("torch")
+    from backtesting.evaluation import protocol, report, shuffle_report
+    from backtesting.harness import runner
+
+    settings = load_settings("dev", environ={})
+    called: list[str] = []
+    given: dict[str, Any] = {}
+
+    class FakeBacktest:
+        def __init__(self, engine: str, _: object, **options: Any) -> None:
+            assert (options["dates"], options["end"]) == runner.protocol_dates()
+
+        def run(self) -> None:
+            called.append("run")
+
+    @contextmanager
+    def database(_: object) -> Iterator[tuple[str, dict[str, str]]]:
+        yield "engine", {"database": "aegisquant_backtest"}
+
+    def shuffle_run(*arguments: Any, **options: Any) -> Any:
+        called.append("shuffle")
+        given.update(options, arguments=arguments)
+        return SimpleNamespace(settings_hash="s", code="git:abc", p_value=0.04)
+
+    def write_shuffle(done: Any, output_dir: Path) -> dict[str, str]:
+        assert (done.p_value, output_dir) == (0.04, tmp_path)
+        return {"shuffle.md": "where it is"}
+
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli, "_database", database)
+    monkeypatch.setattr(cli, "_QUIET", ())
+    monkeypatch.setattr(cli, "check_returns", lambda engine, symbols: (engine, symbols))
+    monkeypatch.setattr(runner, "Backtest", FakeBacktest)
+    monkeypatch.setattr(shuffle_report, "shuffle_run", shuffle_run)
+    monkeypatch.setattr(shuffle_report, "write_shuffle", write_shuffle)
+    monkeypatch.setattr(report, "OUTPUT_DIR", tmp_path)
+    assert cli.main(["shuffle"]) == 0
+    assert called == ["run", "shuffle"]
+    assert given["arguments"] == ("engine", settings)
+    assert given["dates"] == runner.protocol_dates()[0]
+    assert given["shifts"] == protocol.signal_shifts(1000)
+    assert given["returns"] == ("engine", settings.monte_carlo.instruments)
+    assert given["strategy"].settings == settings.portfolio_optimization
+    assert os.environ["OPENBLAS_NUM_THREADS"] == "1"
+    assert json.loads(capsys.readouterr().out) == {
+        "database": "aegisquant_backtest",
+        "settings_hash": "s",
+        "code": "git:abc",
+        "files": {"shuffle.md": "where it is"},
+    }
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_a_failed_check_of_the_shuffle_test_is_an_error(
+    passed: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from backtesting.evaluation import made_up_markets
+
+    done = SimpleNamespace(own_signal=range(20), found=13, found_by_chance=2, passed=passed)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    monkeypatch.setattr(cli, "load_settings", lambda: load_settings("dev", environ={}))
+    monkeypatch.setattr(cli, "_QUIET", ())
+    monkeypatch.setattr(made_up_markets, "check_shuffle_test", lambda *, workers: done)
+    assert cli.main(["shuffle-check"]) == int(not passed)
+    assert json.loads(capsys.readouterr().out) == {
+        "markets": 20,
+        "found_with_own_signal": 13,
+        "found_with_other_signal": 2,
+        "passed": passed,
     }
 
 

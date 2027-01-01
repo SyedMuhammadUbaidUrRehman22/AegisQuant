@@ -1,15 +1,17 @@
 # Backtesting
 
 Stage 9 runs the whole system over its full history, date by date, and checks that no step sees the
-future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). The run, the
-leakage tests and the report are built; the shuffle test and the full run on real prices are still
-to come.
+future. The rules are fixed in the [protocol](../docs/stage_9_evaluation_protocol.md). Everything is
+built; the full run on real prices is still to come.
 
 - `contracts.py`: the nine steps of a decision date, what each one records, and what a leak is.
 - `evaluation/protocol.py`: the locked dates, raw files and numbers.
 - `evaluation/accounts.py`: the eight strategies, each in an account in memory.
 - `evaluation/measures.py`: Sharpe ratio, Sortino ratio and the rest, and how far to trust them.
 - `evaluation/report.py`: the comparison and the files it writes.
+- `evaluation/shuffle.py`: the test that gives `regime` the signal of other days.
+- `evaluation/shuffle_report.py`: that test on a finished run, and the files it writes.
+- `evaluation/made_up_markets.py`: the check of that test, on markets in which the answer is known.
 - `harness/prices.py`: the database of a run and its prices.
 - `harness/forecasts.py`: the volatility forecasts as they would have been made at the time. It
   needs the optional `ml` extra (PyTorch, see the root README).
@@ -139,6 +141,29 @@ are. It writes them to `backtesting/reports/`, over those of an earlier report:
   not committed.
 - **It also stops** if a sale of the rule after a trip is still open at the next decision date. Only
   very small volumes could cause that.
+
+## Shuffle the regime signal
+
+```bash
+python -m backtesting shuffle
+```
+
+Does it matter on which days the regime signal shows high risk? This makes `regime` once with its
+real signal and 1,000 times with the signal of other days. If hardly any of those does as well, the
+days mattered. The calculation is Stage 6's, without limits and kill switch. The database is only
+read, and the main run is finished first if it is not yet.
+
+**Only run it on real prices once.** It prints no result, only where the files are: `shuffle.md` to
+read and `shuffle.json` with every run, in `backtesting/reports/`. It takes about 16 minutes with
+three processes on a laptop.
+
+```bash
+python -m backtesting shuffle-check
+```
+
+This tests the test, with the same code, on 40 made-up markets. It needs no database and no prices.
+It takes about half an hour, prints in how many markets a signal was found, and ends with exit
+code 1 if that is outside the limits of the protocol.
 
 ## Forecasts without hindsight
 
