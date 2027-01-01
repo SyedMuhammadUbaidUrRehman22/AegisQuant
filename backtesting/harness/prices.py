@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from alembic import command
@@ -149,29 +149,44 @@ def load_prices(
 
 
 def check_returns(engine: Engine, symbols: Sequence[str]) -> ReturnPanel:
-    """The daily returns behind the stored prices; raises unless they are those of Stages 6 to 8.
-
-    They are computed by Stage 2's code, but not stored: that is a step of the run.
-    """
+    """The daily returns behind the stored prices; raises unless they are those of Stages 6 to 8."""
 
     calendar = SessionCalendar(stage_6.CALENDAR_CODE)
+    sessions = len(stage_6.protocol_sessions(calendar))
     as_of = calendar.bounds(stage_6.LAST_SESSION)[1]
-    observations = compute_features(
-        CanonicalFeatureInput(engine).bars_as_of(as_of),
-        as_of=as_of,
-        registry=FeatureRegistry((FeatureRegistry().get(RETURN_FEATURE),)),
-    )
-    panel = build_return_panel(
-        [asdict(item) for item in observations],
-        tuple(resolve_instruments(engine, symbols).values()),
-        as_of=as_of,
-        # The first session has no return.
-        lookback_sessions=len(stage_6.protocol_sessions(calendar)) - 1,
-        calendar=calendar,
-    )
+    panel = read_returns(engine, symbols, calendar, as_of=as_of, sessions=sessions)
     if not panel.data_hash.startswith(protocol.DATA_HASH_PREFIX):
         raise ValueError(
             f"the returns have the data_hash {panel.data_hash[:12]}, but the protocol was fixed "
             f"for {protocol.DATA_HASH_PREFIX}"
         )
     return panel
+
+
+def read_returns(
+    engine: Engine,
+    symbols: Sequence[str],
+    calendar: SessionCalendar,
+    *,
+    as_of: datetime,
+    sessions: int,
+) -> ReturnPanel:
+    """The daily returns of the last ``sessions`` up to the close ``as_of``, except for the first.
+
+    They are computed by Stage 2's code, but not stored: that is a step of the run, and it ends with
+    the last decision date.
+    """
+
+    observations = compute_features(
+        CanonicalFeatureInput(engine).bars_as_of(as_of),
+        as_of=as_of,
+        registry=FeatureRegistry((FeatureRegistry().get(RETURN_FEATURE),)),
+    )
+    return build_return_panel(
+        [asdict(item) for item in observations],
+        tuple(resolve_instruments(engine, symbols).values()),
+        as_of=as_of,
+        # The first session has no return.
+        lookback_sessions=sessions - 1,
+        calendar=calendar,
+    )

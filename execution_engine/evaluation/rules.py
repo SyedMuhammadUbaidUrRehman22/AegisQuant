@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
 
+from config.settings import RiskEngineSettings
 from execution_engine.evaluation import protocol
 from execution_engine.evaluation.account import Propose
 from execution_engine.evaluation.history import MarketHistory
@@ -26,16 +27,29 @@ from risk_engine.limits import check_kill_switch, judge
 from risk_engine.metrics import portfolio_returns, scaled_historical_measure
 from risk_engine.recovery import TripNow, judge_recovery
 
-_NO_REGIMES = RegimeStatus()
 # Without regimes there is no model to refit, so no rule reads this.
 _REFIT_INTERVAL = 63
 
 
+def without_regimes(session: int) -> RegimeStatus:
+    """Of a strategy that uses no regimes, on every session."""
+
+    return RegimeStatus()
+
+
 @dataclass(frozen=True, eq=False)
 class EngineRules:
-    """Every limit of Stage 7, and the recovery of Stage 8. The strategies use no regimes."""
+    """Every limit of Stage 7, and the recovery of Stage 8.
+
+    ``regimes`` says how regimes entered the portfolio of a session. The other defaults are those
+    that Stage 8 was evaluated with.
+    """
 
     market: MarketHistory
+    settings: RiskEngineSettings = protocol.RISK
+    lookback_sessions: int = stage_6.LOOKBACK_RETURNS
+    regimes: Callable[[int], RegimeStatus] = without_regimes
+    refit_interval_sessions: int = _REFIT_INTERVAL
 
     def judge(
         self, session: int, target: FloatArray, held: FloatArray | None, switch: KillSwitch
@@ -45,18 +59,18 @@ class EngineRules:
             proposed=(self._measure(session, target),),
             held=() if held is None else (self._measure(session, held),),
             switch=switch,
-            regimes=_NO_REGIMES,
+            regimes=self.regimes(session),
             data_changed=False,
-            settings=protocol.RISK,
-            refit_interval_sessions=_REFIT_INTERVAL,
+            settings=self.settings,
+            refit_interval_sessions=self.refit_interval_sessions,
         )
         return decision.outcome, decision.checks
 
     def exposure(self, session: int, positions: Mapping[int, float]) -> Exposure | None:
         if not positions:
             return Exposure(0.0, 0.0, 0.0)
-        known = self.market.known_returns(session, stage_6.LOOKBACK_RETURNS)
-        return None if known is None else dollar_exposure(positions, known, protocol.RISK)
+        known = self.market.known_returns(session, self.lookback_sessions)
+        return None if known is None else dollar_exposure(positions, known, self.settings)
 
     def may_recover(
         self, session: int, held: FloatArray | None, trip: Trip, drawdown: float
@@ -68,12 +82,12 @@ class EngineRules:
             self._by_symbol(weights),
             measures=(measure,),
             trips=(TripNow(trip, drawdown),),
-            regimes=_NO_REGIMES,
+            regimes=self.regimes(session),
             state="halted",
             # They are compared after every session, and a difference ends the run.
             books_match=True,
-            settings=protocol.RISK,
-            refit_interval_sessions=_REFIT_INTERVAL,
+            settings=self.settings,
+            refit_interval_sessions=self.refit_interval_sessions,
         )
         return all(finding.met for finding in findings)
 
@@ -81,14 +95,14 @@ class EngineRules:
         return dict(zip(self.market.symbols, weights.tolist(), strict=True))
 
     def _measure(self, session: int, weights: FloatArray) -> RiskMeasure:
-        known = self.market.known_returns(session, stage_6.LOOKBACK_RETURNS)
+        known = self.market.known_returns(session, self.lookback_sessions)
         if known is None:
-            raise ValueError(f"the VaR needs {stage_6.LOOKBACK_RETURNS} returns")
+            raise ValueError(f"the VaR needs {self.lookback_sessions} returns")
         return scaled_historical_measure(
             portfolio_returns(weights, known.values),
-            protocol.RISK.confidence,
-            decay=protocol.RISK.volatility_decay,
-            start_sessions=protocol.RISK.volatility_start_sessions,
+            self.settings.confidence,
+            decay=self.settings.volatility_decay,
+            start_sessions=self.settings.volatility_start_sessions,
         )
 
 
@@ -103,7 +117,7 @@ class DrawdownRules(EngineRules):
     def judge(
         self, session: int, target: FloatArray, held: FloatArray | None, switch: KillSwitch
     ) -> tuple[Outcome, tuple[LimitCheck, ...]]:
-        check = check_kill_switch(switch, protocol.RISK)
+        check = check_kill_switch(switch, self.settings)
         return "vetoed" if check.result == "breached" else "accepted", (check,)
 
     def may_recover(
@@ -111,7 +125,7 @@ class DrawdownRules(EngineRules):
     ) -> bool:
         if held is None:
             return super().may_recover(session, held, trip, drawdown)
-        return not is_above(drawdown, protocol.RISK.max_drawdown)
+        return not is_above(drawdown, self.settings.max_drawdown)
 
 
 def propose_equal_weight(count: int) -> Propose:

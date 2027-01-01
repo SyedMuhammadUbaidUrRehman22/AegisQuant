@@ -47,7 +47,7 @@ SETTINGS = load_settings("dev", environ={}).data_pipeline.model_copy(
 def _known_code_version(monkeypatch: pytest.MonkeyPatch) -> None:
     """Asking Git once per ETF would take most of the time of these tests."""
 
-    monkeypatch.setattr("data_pipeline.ingestion.service._code_state", lambda: ("test", False))
+    monkeypatch.setattr("data_pipeline.ingestion.service.code_state", lambda: ("test", False))
 
 
 def _row(etf: int, session: int, shift: int = 0) -> dict[str, str | None]:

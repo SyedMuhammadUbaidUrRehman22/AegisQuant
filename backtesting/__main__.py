@@ -1,4 +1,4 @@
-"""Run the backtest: ``python -m backtesting`` with ``load``, ``run`` or ``leaks``."""
+"""Run the backtest: ``python -m backtesting`` with ``load``, ``run``, ``leaks`` or ``report``."""
 
 from backtesting.cli import main
 

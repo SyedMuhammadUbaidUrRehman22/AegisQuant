@@ -17,9 +17,11 @@ from backtesting.contracts import settings_hash
 from backtesting.harness.prices import check_returns, load_prices, open_database, raw_files
 from config import load_settings
 from config.settings import Settings
+from data_pipeline.ingestion.calendars import SessionCalendar
 from execution_engine.contracts import content_key, utc_text
 from monte_carlo.calibration import ReturnPanel
 from portfolio_optimization.evaluation import protocol as stage_6
+from portfolio_optimization.service import configured_strategy
 
 # Their lines for every session and order are also in the database. Warnings are still shown.
 _QUIET = (
@@ -107,7 +109,32 @@ def _leaks(settings: Settings) -> dict[str, Any]:
     return loaded | {"settings_hash": settings_hash(settings), "leakage_tests": found}
 
 
-COMMANDS = {"load": _load, "run": _run, "leaks": _leaks}
+def _report(settings: Settings) -> dict[str, Any]:
+    from backtesting.evaluation import report
+    from backtesting.harness.forecasts import ForecastHistory
+    from backtesting.harness.runner import Backtest, protocol_dates
+
+    dates, end = protocol_dates()
+    strategy, symbols = configured_strategy(settings), settings.monte_carlo.instruments
+    with _database(settings) as (engine, loaded):
+        # It does nothing if the run is finished.
+        Backtest(engine, settings, dates=dates, end=end).run()
+        forecasts = ForecastHistory(engine, settings.representation_learning)
+        first = SessionCalendar(stage_6.CALENDAR_CODE).bounds(stage_6.FIRST_SESSION)[1]
+        done, daily = report.evaluate(
+            engine,
+            settings,
+            strategy=strategy,
+            forecast=lambda as_of: forecasts.forecast(as_of).daily_variances,
+            market=report.read_market(engine, symbols, check_returns(engine, symbols), first),
+            dates=dates,
+            end=end,
+        )
+    files = report.write_report(done, daily, report.OUTPUT_DIR)
+    return loaded | {"settings_hash": done.settings_hash, "code": done.code, "files": files}
+
+
+COMMANDS = {"load": _load, "run": _run, "leaks": _leaks, "report": _report}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -121,6 +148,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "leaks", help="repeat the run without the future, and with another one, and compare"
+    )
+    commands.add_parser(
+        "report", help="compare the eight strategies over the finished run, and write the results"
     )
     return parser
 
