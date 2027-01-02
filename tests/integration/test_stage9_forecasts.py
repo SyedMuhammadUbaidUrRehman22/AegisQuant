@@ -141,11 +141,15 @@ def test_models_are_those_of_stage_4_but_judged_by_earlier_years(
     for one, other in zip(models[:3], evaluated, strict=True):
         for name in ("dataset_hash", "checkpoint_hash", "trained_from", "trained_through"):
             assert getattr(one, name) == getattr(other, name)
-    keys = ("instrument_id", "bar_end_at", "forecast")
     assert len(theirs) == 3 * YEAR * 2
-    assert [[row[key] for key in keys] for row in mine[: len(theirs)]] == [
-        [row[key] for key in keys] for row in theirs
-    ]
+    same = mine[: len(theirs)]
+    for key in ("instrument_id", "bar_end_at"):
+        assert [row[key] for row in same] == [row[key] for row in theirs]
+    # Stage 4 forecasts a year at once, and this run each session on its own. On some processors,
+    # the last digits of a 32-bit number depend on that.
+    np.testing.assert_allclose(
+        [row["forecast"] for row in same], [row["forecast"] for row in theirs], rtol=0, atol=1e-6
+    )
     # Every session after the first training has a forecast, and 21 of them are in the last year.
     assert [row["bar_end_at"] for row in mine[::2]] == [
         _bar_end(session) for session in range(TRAINED[0] + 1, SESSIONS)
