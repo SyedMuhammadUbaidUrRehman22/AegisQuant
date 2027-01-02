@@ -6,7 +6,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import Engine, func, insert, select, update
+from sqlalchemy import Engine, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from data_pipeline.schema.tables import ingestion_runs, instruments, ohlcv_bars
@@ -99,6 +99,14 @@ def test_canonical_to_materialized_features_is_idempotent_and_point_in_time_corr
     assert len(first) == len(second) == len(stored) == 65 * 2 * 5
     assert first == second
     assert all(row["feature_as_of"] <= row["bar_end_at"] <= cutoff for row in stored)
+    start = cutoff - timedelta(days=3)
+    recent = FeatureRepository(clean_engine).read_as_of(cutoff, start=start)
+    assert recent == tuple(row for row in stored if row["bar_end_at"] >= start)
+    assert len(recent) == 4 * 2 * 5
+    one = FeatureRepository(clean_engine).read_as_of(cutoff, instrument_ids=[2])
+    assert one == tuple(row for row in stored if row["instrument_id"] == 2)
+    assert len(one) == 65 * 5
+    assert FeatureRepository(clean_engine).read_as_of(cutoff, instrument_ids=[]) == ()
     expected = {
         (row.instrument_id, row.feature_name, row.definition_hash, row.bar_end_at): (
             row.value,
@@ -116,6 +124,31 @@ def test_canonical_to_materialized_features_is_idempotent_and_point_in_time_corr
     assert actual == expected
     with clean_engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(feature_values)) == len(first)
+
+
+@pytest.mark.database
+def test_features_can_be_added_day_by_day(clean_engine: Engine) -> None:
+    """A walk-forward run stores them so. They must be the same as if they came all at once."""
+
+    cutoff = _seed_bars(clean_engine)
+    whole = materialize_features(clean_engine, as_of=cutoff)
+    with clean_engine.begin() as connection:
+        connection.execute(delete(feature_values))
+    previous, added = None, []
+    for days_left in (3, 1, 0):
+        as_of = cutoff - timedelta(days=days_left)
+        added.append(len(materialize_features(clean_engine, as_of=as_of, start=previous)))
+        previous = as_of
+    # The bar of the time before is included each time.
+    assert added == [62 * 2 * 5, 3 * 2 * 5, 2 * 2 * 5]
+    stored = FeatureRepository(clean_engine).read_as_of(cutoff)
+    found = {
+        (row["instrument_id"], row["feature_name"], row["bar_end_at"]): row["value"]
+        for row in stored
+    }
+    assert found == {
+        (row.instrument_id, row.feature_name, row.bar_end_at): row.value for row in whole
+    }
 
 
 @pytest.mark.database

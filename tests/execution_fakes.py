@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -226,6 +226,9 @@ class FakeExecutionRepository:
     def orders(self, *, open_only: bool = False) -> tuple[OrderState, ...]:
         states = self._records.orders.values()
         return tuple(item for item in states if item.status == "open" or not open_only)
+
+    def known(self, order_keys: Collection[str]) -> frozenset[str]:
+        return frozenset(order_keys) & self._records.orders.keys()
 
     def fills(self, order_key: str) -> tuple[Fill, ...]:
         return tuple(fill for fill in self._records.fills if fill.order_key == order_key)

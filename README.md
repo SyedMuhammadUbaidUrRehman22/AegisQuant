@@ -1,12 +1,12 @@
 # AegisQuant
 
 AegisQuant is a regime-aware quantitative research and portfolio-management platform. The project
-has implemented **Stages 0–8**: the reproducible foundation, a versioned and audited daily OHLCV
+has implemented **Stages 0–9**: the reproducible foundation, a versioned and audited daily OHLCV
 pipeline for the approved 20-ETF research universe, deterministic point-in-time feature engineering,
 walk-forward Gaussian HMM regime detection, evaluated volatility forecasting, Monte Carlo scenario
-simulation, convex portfolio optimization, a risk engine with limits and a kill switch, and an
-execution engine that trades in a simulated account. There is no real broker. The full backtesting
-harness, agents, and dashboard functionality remain unimplemented.
+simulation, convex portfolio optimization, a risk engine with limits and a kill switch, an execution
+engine that trades in a simulated account, and a walk-forward backtest of the whole chain. There is
+no real broker. The API, agents, and dashboard functionality remain unimplemented.
 
 The authoritative architecture and build order are in
 [`docs/AegisQuant_Master_Development_Blueprint.md`](docs/AegisQuant_Master_Development_Blueprint.md).
@@ -302,6 +302,26 @@ The simulated trading costs were 0.034% of the dollars traded, which is plausibl
 0.05% that Stage 6 assumed. For $10 million or more, 0.05% is too low. In the crises of 2008, 2020
 and 2022, an emergency liquidation made the worst loss smaller but also the return lower. See the
 [measured results](docs/stage_8_evaluation_results.md).
+
+## Stage 9 walk-forward backtest
+
+```bash
+python -m backtesting load
+python -m backtesting run
+python -m backtesting leaks
+python -m backtesting report
+python -m backtesting shuffle
+```
+
+`run` works through 166 decision dates from 2013 to 2026. On each it does what a person would do
+with the commands of Stages 1 to 8, in a database of its own. `leaks` repeats the run without the
+future and with another one, and every record must be the same. `report` compares eight strategies,
+and `shuffle` gives the default one the regime signal of other days. How long each takes and what it
+needs is in [`backtesting/README.md`](backtesting/README.md).
+
+The chain runs through the full history by itself, and no record used the future. No strategy was
+clearly better than luck, and there was no sign that the days of the regime signal matter for the
+Sharpe ratio. See the [measured results](docs/stage_9_evaluation_results.md).
 
 ## Quality checks
 

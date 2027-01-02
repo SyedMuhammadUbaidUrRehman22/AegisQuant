@@ -650,7 +650,9 @@ def materialize_regimes(
     repository = RegimeRepository(engine)
     requested = tuple(dict.fromkeys(symbols))
     resolved = repository.resolve_instruments(requested)
-    rows = FeatureRepository(engine).read_as_of(as_of, registry=selected) if resolved else ()
+    rows = FeatureRepository(engine).read_as_of(
+        as_of, registry=selected, instrument_ids=tuple(resolved.values())
+    )
     results: list[InstrumentMaterialization] = []
     for symbol in requested:
         instrument_id = resolved.get(symbol)

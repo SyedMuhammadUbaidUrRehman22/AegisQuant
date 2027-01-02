@@ -43,7 +43,9 @@ def _parse_volume(value: str | None) -> int:
     return int(parsed)
 
 
-def _session_date(raw: str | None, timezone: str) -> date:
+def session_date(raw: str | None, timezone: str) -> date:
+    """The exchange-local date of a source timestamp."""
+
     if raw is None:
         raise ValueError("timestamp is null")
     parsed = datetime.fromisoformat(raw)
@@ -87,7 +89,7 @@ def normalize_source_batch(
     grouped: dict[date, list[tuple[int, dict[str, str | None]]]] = defaultdict(list)
     for row_number, row in enumerate(batch.rows, start=1):
         try:
-            session = _session_date(row.get("timestamp"), instrument.timezone)
+            session = session_date(row.get("timestamp"), instrument.timezone)
         except (ValueError, TypeError, OverflowError) as error:
             issues.append(_critical("timestamp_parse", f"Row {row_number}: {error}"))
             continue

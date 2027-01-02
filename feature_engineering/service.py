@@ -14,13 +14,20 @@ from feature_engineering.validation import FeatureValidation, validate_materiali
 
 
 def materialize_features(
-    engine: Engine, *, as_of: datetime, registry: FeatureRegistry | None = None
+    engine: Engine,
+    *,
+    as_of: datetime,
+    registry: FeatureRegistry | None = None,
+    start: datetime | None = None,
 ) -> tuple[FeatureObservation, ...]:
-    """Read canonical bars, compute registered features, and persist them atomically."""
+    """Read canonical bars, compute registered features, and persist them atomically.
+
+    ``start`` leaves out all bars that end before it, for callers that stored them earlier.
+    """
 
     selected_registry = registry or FeatureRegistry()
     bars = CanonicalFeatureInput(engine).bars_as_of(as_of)
-    observations = compute_features(bars, as_of=as_of, registry=selected_registry)
+    observations = compute_features(bars, as_of=as_of, registry=selected_registry, start=start)
     FeatureRepository(engine).materialize(observations)
     return observations
 

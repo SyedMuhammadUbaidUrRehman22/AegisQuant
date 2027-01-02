@@ -49,8 +49,12 @@ def feature_rows(
     ]
 
 
-def build(rows: list[dict[str, Any]], last: int = LAST, length: int = 3) -> Any:
-    return build_windowed_dataset(rows, stamp(last), feature_names=FEATURES, sequence_length=length)
+def build(
+    rows: list[dict[str, Any]], last: int = LAST, length: int = 3, *, labelled: bool = True
+) -> Any:
+    return build_windowed_dataset(
+        rows, stamp(last), feature_names=FEATURES, sequence_length=length, labelled=labelled
+    )
 
 
 def edit(
@@ -147,6 +151,19 @@ def test_as_of_replay_equals_truncated_history() -> None:
     replay = build(rows, last=25)
     assert dataset_sha256(replay) == dataset_sha256(build(truncated))
     assert replay.label_ends.max() == np.datetime64(stamp(25).replace(tzinfo=None))
+
+
+def test_windows_without_labels_reach_the_last_session() -> None:
+    rows, today = feature_rows(), 25
+    live, later = build(rows, last=today, labelled=False), build(rows)
+    # The same samples that will have a label once their five sessions are over.
+    known = later.take(np.flatnonzero(later.origins <= np.datetime64("2020-01-26T21:00")))
+    assert live.origins.max() == np.datetime64(stamp(today).replace(tzinfo=None))
+    for name in ("windows", "persistence", "instrument_ids", "origins"):
+        np.testing.assert_array_equal(getattr(live, name), getattr(known, name))
+    # The labels are placeholders, for every sample.
+    assert not live.targets.any()
+    assert np.all(live.label_ends - live.origins == np.timedelta64(1, "ns"))
 
 
 def test_values_known_only_after_as_of_are_not_used() -> None:

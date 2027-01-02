@@ -39,9 +39,8 @@ def migrated_engine(database_url: str) -> Iterator[Engine]:
             os.environ["AEGISQUANT_DATABASE_URL"] = previous
 
 
-@pytest.fixture()
-def clean_engine(migrated_engine: Engine) -> Iterator[Engine]:
-    with migrated_engine.begin() as connection:
+def empty_tables(engine: Engine) -> None:
+    with engine.begin() as connection:
         connection.execute(
             text(
                 "TRUNCATE TABLE ohlcv_bars, corporate_actions, ingestion_runs, "
@@ -49,8 +48,13 @@ def clean_engine(migrated_engine: Engine) -> Iterator[Engine]:
                 "portfolio_runs, kill_switch_trips, trading_state_events, execution_approvals, "
                 "execution_orders, execution_order_events, execution_fills, "
                 "account_cash_movements, account_splits, account_values, account_positions, "
-                "liquidations, liquidation_results, simulated_broker_states "
+                "liquidations, liquidation_results, simulated_broker_states, backtest_steps "
                 "RESTART IDENTITY CASCADE"
             )
         )
+
+
+@pytest.fixture()
+def clean_engine(migrated_engine: Engine) -> Iterator[Engine]:
+    empty_tables(migrated_engine)
     yield migrated_engine

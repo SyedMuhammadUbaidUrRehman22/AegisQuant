@@ -308,6 +308,17 @@ class ExecutionEngineSettings(BaseModel):
         return value
 
 
+class BacktestingSettings(BaseModel):
+    """Validated settings for Stage 9: where a walk-forward run is stored, and its stand-in rule."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    database_name: str = Field(min_length=1)
+    recovery_after_sessions: int = Field(ge=1, le=252)
+    # At 1 or above, the next price move could put a position over its limit again.
+    sell_down_to: float = Field(gt=0, lt=1)
+
+
 class Settings(BaseModel):
     """Complete validated application settings."""
 
@@ -322,6 +333,16 @@ class Settings(BaseModel):
     portfolio_optimization: PortfolioOptimizationSettings
     risk_engine: RiskEngineSettings
     execution_engine: ExecutionEngineSettings
+    backtesting: BacktestingSettings
+
+    @model_validator(mode="after")
+    def _backtest_has_its_own_database(self) -> Settings:
+        if self.backtesting.database_name == self.database.name:
+            raise ValueError(
+                f"backtesting.database_name must not be {self.database.name!r}, which holds the "
+                "account of the daily commands"
+            )
+        return self
 
     @model_validator(mode="after")
     def _weights_can_reach_one(self) -> Settings:

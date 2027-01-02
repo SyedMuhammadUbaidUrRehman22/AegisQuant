@@ -8,10 +8,12 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import cache
 from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from config.settings import DataPipelineSettings
 from data_pipeline.ingestion.calendars import SessionCalendar
 from data_pipeline.ingestion.errors import DataQualityError, classify_error
 from data_pipeline.ingestion.normalization import normalize_source_batch
@@ -57,8 +59,12 @@ def _source_digest(root: Path | None = None) -> str:
     return digest.hexdigest()
 
 
-def _code_state() -> tuple[str, bool]:
-    """Return a Git revision or deterministic runtime-source digest and dirty state."""
+@cache
+def code_state() -> tuple[str, bool]:
+    """Return a Git revision or deterministic runtime-source digest and dirty state.
+
+    It is found once per process, because a running process does not load changed code.
+    """
 
     # Resolve from this source tree; the caller's working directory may be another repository.
     root = Path(__file__).resolve().parents[2]
@@ -159,7 +165,7 @@ class IngestionService:
         now = (as_of or datetime.now(UTC)).astimezone(UTC)
         instrument = self._repository.get_instrument(request.canonical_symbol)
         calendar = SessionCalendar(instrument.calendar_code)
-        code_version, git_dirty = _code_state()
+        code_version, git_dirty = code_state()
         request_parameters: dict[str, object] = {
             "canonical_symbol": request.canonical_symbol,
             "source_symbol": instrument.source_symbol,
@@ -307,3 +313,26 @@ class IngestionService:
                 error_type=classify_error(error).value,
                 error_message=safe_message,
             )
+
+
+def configured_service(
+    settings: DataPipelineSettings,
+    *,
+    repository: MarketDataRepository,
+    provider: HistoricalProvider,
+    snapshots: SnapshotStore,
+) -> IngestionService:
+    """An ingestion service with the configured retries and quality limits."""
+
+    return IngestionService(
+        repository=repository,
+        provider=provider,
+        snapshots=snapshots,
+        max_attempts=settings.max_attempts,
+        backoff_base_seconds=settings.backoff_base_seconds,
+        backoff_cap_seconds=settings.backoff_cap_seconds,
+        price_jump_fraction=settings.price_jump_warning_fraction,
+        repeated_ohlc_sessions=settings.repeated_ohlc_warning_sessions,
+        volume_spike_multiple=settings.volume_spike_warning_multiple,
+        volume_window_sessions=settings.volume_window_sessions,
+    )

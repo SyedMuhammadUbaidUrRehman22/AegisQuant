@@ -1,1 +1,1 @@
-"""Walk-forward backtesting package reserved for Stage 9."""
+"""Walk-forward runs of the whole system over its full history."""

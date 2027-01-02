@@ -24,13 +24,15 @@ def rolling_origin_folds(
     initial_train_sessions: int = DEFAULT_INITIAL_TRAIN_SESSIONS,
     validation_sessions: int = DEFAULT_VALIDATION_SESSIONS,
     test_sessions: int = DEFAULT_TEST_SESSIONS,
+    keep_incomplete: bool = False,
 ) -> tuple[Fold, ...]:
     """Consecutive test periods, each preceded by a validation period and all earlier training.
 
     Periods count distinct origin sessions, so every instrument observed on a date falls on the
     same side of each boundary. A sample is purged when its ``label_ends`` is on or after the first
     origin of the next period. The training window grows by ``test_sessions`` per fold; test
-    periods never overlap, and an incomplete final test period is dropped.
+    periods never overlap, and an incomplete final test period is dropped unless
+    ``keep_incomplete`` is set.
     """
 
     if min(initial_train_sessions, validation_sessions, test_sessions) < 1:
@@ -38,7 +40,8 @@ def rolling_origin_folds(
     sessions, session_of = np.unique(dataset.origins, return_inverse=True)
     folds: list[Fold] = []
     train_end = initial_train_sessions
-    while train_end + validation_sessions + test_sessions <= sessions.size:
+    fewest = 1 if keep_incomplete else test_sessions
+    while train_end + validation_sessions + fewest <= sessions.size:
         test_start = train_end + validation_sessions
         in_train = session_of < train_end
         in_validation = (session_of >= train_end) & (session_of < test_start)

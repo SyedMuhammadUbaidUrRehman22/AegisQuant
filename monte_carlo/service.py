@@ -7,16 +7,18 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import numpy as np
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, RowMapping, select
 
 from config.settings import MonteCarloSettings
 from data_pipeline.ingestion.calendars import SessionCalendar
 from data_pipeline.schema.tables import instruments
 from feature_engineering.persistence import FeatureRepository
+from feature_engineering.registry import FeatureRegistry
 from monte_carlo.artifacts import ScenarioRecord
 from monte_carlo.calibration import (
     DEFAULT_MAX_LABEL_DRIFT,
     DEFAULT_MIN_STATE_SESSIONS,
+    RETURN_FEATURE,
     CalibratedMarket,
     DriftPolicy,
     RegimeSource,
@@ -106,6 +108,17 @@ def check_simulation(
     )
 
 
+class _StoredReturns:
+    """The stored returns of ``instrument_ids``, without the other features."""
+
+    def __init__(self, engine: Engine, instrument_ids: Sequence[int]) -> None:
+        self._repository, self._ids = FeatureRepository(engine), instrument_ids
+
+    def read_as_of(self, as_of: datetime) -> Sequence[RowMapping]:
+        returns = FeatureRegistry((FeatureRegistry().get(RETURN_FEATURE),))
+        return self._repository.read_as_of(as_of, registry=returns, instrument_ids=self._ids)
+
+
 def read_calibration(
     engine: Engine,
     *,
@@ -138,7 +151,7 @@ def read_calibration(
             max_label_drift,
         )
     return calibrate_market(
-        FeatureRepository(engine),
+        _StoredReturns(engine, tuple(ids.values())),
         tuple(ids.values()),
         as_of=as_of,
         lookback_sessions=lookback_sessions,

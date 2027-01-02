@@ -114,6 +114,8 @@ def _column(values: FloatArray) -> FloatArray:
 class LSTMForecaster:
     """``Forecaster`` that adds an LSTM's residual forecast to the persistence value."""
 
+    name = "lstm"
+
     def __init__(self, config: LSTMConfig | None = None) -> None:
         self.config = config if config is not None else LSTMConfig()
         self._fitted: FittedLSTM | None = None
@@ -123,10 +125,6 @@ class LSTMForecaster:
         forecaster = cls(config)
         forecaster._fitted = fitted
         return forecaster
-
-    @property
-    def name(self) -> str:
-        return "lstm"
 
     @property
     def fitted(self) -> FittedLSTM:

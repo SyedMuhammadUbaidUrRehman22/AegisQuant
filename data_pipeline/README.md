@@ -6,6 +6,7 @@ canonical OHLCV persistence, corporate actions, provenance, and deterministic qu
 Package boundaries:
 
 - `ingestion/`: provider, calendar, normalization, retry, snapshot, orchestration, and repository.
+  `offline.py` serves stored snapshots in place of the provider, for the backtest.
 - `quality_checks/`: hard invariants, warnings, and report serialization.
 - `schema/`: Pydantic contracts, stable hashing, and SQLAlchemy Core metadata.
 - `validation/`: independent second-source spot checks that cannot write canonical observations.

@@ -32,6 +32,13 @@ def serialize_source_batch(batch: SourceBatch) -> bytes:
     return canonical_json_bytes(payload)
 
 
+def snapshot_reference(source_name: str, digest: str) -> SnapshotReference:
+    """Where the response with this SHA-256 is stored."""
+
+    path = Path(source_name) / f"v{SNAPSHOT_FORMAT_VERSION}" / digest[:2] / f"{digest}.json.gz"
+    return SnapshotReference(relative_path=path.as_posix(), sha256=digest)
+
+
 class SnapshotStore:
     """Write immutable response snapshots beneath the configured raw-data root."""
 
@@ -43,9 +50,8 @@ class SnapshotStore:
 
         serialized = serialize_source_batch(batch)
         digest = sha256_bytes(serialized)
-        relative = Path(batch.source_name) / f"v{SNAPSHOT_FORMAT_VERSION}" / digest[:2]
-        relative /= f"{digest}.json.gz"
-        destination = self._root / relative
+        reference = snapshot_reference(batch.source_name, digest)
+        destination = self._root / reference.relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         compressed = gzip.compress(serialized, compresslevel=9, mtime=0)
 
@@ -61,10 +67,15 @@ class SnapshotStore:
                 temporary_path = Path(temporary.name)
             try:
                 temporary_path.replace(destination)
+            except PermissionError:
+                # Windows refuses this while another load puts the same file there. Every reader
+                # checks its content.
+                if not destination.exists():
+                    raise
             finally:
                 temporary_path.unlink(missing_ok=True)
 
-        return SnapshotReference(relative_path=relative.as_posix(), sha256=digest)
+        return reference
 
     def read(self, reference: SnapshotReference) -> dict[str, object]:
         """Read and verify a stored snapshot."""
@@ -76,3 +87,12 @@ class SnapshotStore:
         if not isinstance(value, dict):
             raise ValueError("Snapshot payload must be a JSON object")
         return value
+
+    def read_batch(self, reference: SnapshotReference) -> SourceBatch:
+        """Read and verify a stored snapshot, as the batch that was once written."""
+
+        payload = self.read(reference)
+        found = payload.pop("format_version", None)
+        if found != SNAPSHOT_FORMAT_VERSION:
+            raise ValueError(f"Unsupported snapshot format: {found!r}")
+        return SourceBatch.model_validate(payload)

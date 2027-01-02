@@ -41,6 +41,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import cached_property
 from typing import Any, Literal, get_args
 
 from data_pipeline.schema.hashing import sha256_bytes
@@ -208,7 +209,7 @@ class Order:
         if self.purpose != "rebalance" and self.side != "sell":
             raise ValueError(f"a {self.purpose} order can only sell")
 
-    @property
+    @cached_property
     def order_key(self) -> str:
         return content_key(self.to_json())
 

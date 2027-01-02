@@ -220,6 +220,9 @@ def test_orders_fills_and_cancellations_round_trip(clean_engine: Engine) -> None
     # The order of sending counts, not that of the instruments.
     assert _store(clean_engine, lambda r: r.orders()) == expected
     assert _store(clean_engine, lambda r: r.orders(open_only=True)) == expected[1:]
+    asked = (bought.order_key, waiting.order_key, "0" * 64)
+    assert _store(clean_engine, lambda r: r.known(asked)) == set(asked[:2])
+    assert _store(clean_engine, lambda r: r.known(())) == set()
     assert _store(clean_engine, lambda r: r.fills(bought.order_key)) == tuple(fills[:2])
     assert _store(clean_engine, lambda r: r.load_approval(approval.approval_key)) == approval
     # 1000 + 0.0003 - 6 * 33.4001 - 4 * 33.5 - 3 * 50 = 515.5997
@@ -325,6 +328,15 @@ def test_the_account_is_read_as_of_a_close(clean_engine: Engine) -> None:
     # 100.25 + 3 * 200.01 + 40 * 7.5 = 1000.28
     assert history.values.tolist() == [1000.5, 1000.28]
     assert (history.positions, history.cash) == ({first: 600.03, second: 300.0}, 100.25)
+
+    # An edit of an earlier close is noticed too, although only its sum is read.
+    _store(clean_engine, lambda r: r.save_account(replace(opened, session=_day(2))))
+    history = read_account(clean_engine, _day(9))
+    assert history is not None and history.positions == {}
+    edit = update(account_positions).values(quantity=41)
+    _edit(clean_engine, edit.where(account_positions.c.instrument_id == second))
+    with pytest.raises(ValueError, match=r"stored account .* adds up to 1007\.7800 instead of"):
+        read_account(clean_engine, _day(9))
 
 
 def test_the_latest_record_of_the_broker_is_read(clean_engine: Engine) -> None:

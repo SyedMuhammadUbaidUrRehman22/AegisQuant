@@ -1,1 +1,1 @@
-"""Stage 9 walk-forward harness placeholder."""
+"""The walk-forward run of Stage 9."""

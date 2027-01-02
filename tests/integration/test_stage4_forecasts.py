@@ -173,6 +173,25 @@ def test_point_in_time_read_is_out_of_sample_and_uses_the_latest_model(
         repository.read_point_in_time(early.family, datetime(2024, 2, 1))
 
 
+def test_family_models_are_listed_in_order_of_training(clean_engine: Engine) -> None:
+    repository = ForecastRepository(clean_engine)
+    first = _record(10, promoted=False, promotion_reason="no results yet", fold_metrics={})
+    second, other = _record(20), _record(15, config={"hidden_size": 64})
+    for record in (second, other, first):
+        repository.save_model_with_forecasts(record, (), (), np.empty(0))
+    day = START + timedelta(days=20)
+    assert repository.family_models(first.family, day) == (first, second)
+    # A model counts from the close at which its training ended.
+    assert repository.family_models(first.family, day - timedelta(seconds=1)) == (first,)
+    assert repository.family_models(first.family, START) == ()
+    with pytest.raises(ValueError, match="timezone-aware"):
+        repository.family_models(first.family, datetime(2024, 2, 1))
+    twin = _record(20, dataset_hash="9" * 64)
+    repository.save_model_with_forecasts(twin, (), (), np.empty(0))
+    with pytest.raises(ValueError, match="ambiguous"):
+        repository.family_models(first.family, day)
+
+
 def test_unpromoted_models_are_served_only_on_request(clean_engine: Engine) -> None:
     repository = ForecastRepository(clean_engine)
     ids = _instruments(clean_engine, "SPY")

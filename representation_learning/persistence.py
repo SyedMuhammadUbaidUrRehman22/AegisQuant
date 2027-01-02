@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 import numpy as np
-from sqlalchemy import Connection, Engine, RowMapping, and_, func, select
+from sqlalchemy import ColumnElement, Connection, Engine, Row, RowMapping, and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from representation_learning.artifacts import FeatureIdentity, ForecastFamily, ForecastModelRecord
@@ -55,6 +56,41 @@ def _forecast_rows(
 def _require_batch_size(batch_size: int) -> None:
     if batch_size < 1 or batch_size > MAX_WRITE_BATCH_SIZE:
         raise ValueError(f"batch size must be positive and at most {MAX_WRITE_BATCH_SIZE}")
+
+
+def _in_family(family: ForecastFamily) -> ColumnElement[bool]:
+    return and_(
+        forecast_models.c.model_name == family.model_name,
+        forecast_models.c.model_version == family.model_version,
+        forecast_models.c.target_name == family.target_name,
+        forecast_models.c.horizon_sessions == family.horizon_sessions,
+        forecast_models.c.feature_set_hash == family.feature_set_hash,
+        forecast_models.c.config_hash == family.config_hash,
+    )
+
+
+def _record(row: Row[Any]) -> ForecastModelRecord:
+    """Rebuild a stored record and verify that its content still hashes to its key."""
+
+    record = ForecastModelRecord(
+        model_name=row.model_name,
+        model_version=row.model_version,
+        target_name=row.target_name,
+        horizon_sessions=row.horizon_sessions,
+        feature_identities=tuple(FeatureIdentity(**item) for item in row.feature_identities),
+        config=row.config,
+        dataset_hash=row.dataset_hash,
+        trained_from=row.trained_from,
+        trained_through=row.trained_through,
+        fold_metrics={item["fold"]: item["metrics"] for item in row.fold_metrics},
+        promoted=row.promoted,
+        promotion_reason=row.promotion_reason,
+        checkpoint_hash=row.checkpoint_hash,
+        checkpoint_path=row.checkpoint_path,
+    )
+    if record.model_key != row.model_key:
+        raise ValueError(f"stored forecast model {row.model_key} does not match its identity")
+    return record
 
 
 class ForecastRepository:
@@ -195,25 +231,27 @@ class ForecastRepository:
             ).one_or_none()
         if row is None:
             raise KeyError(f"unknown forecast model: {model_key}")
-        record = ForecastModelRecord(
-            model_name=row.model_name,
-            model_version=row.model_version,
-            target_name=row.target_name,
-            horizon_sessions=row.horizon_sessions,
-            feature_identities=tuple(FeatureIdentity(**item) for item in row.feature_identities),
-            config=row.config,
-            dataset_hash=row.dataset_hash,
-            trained_from=row.trained_from,
-            trained_through=row.trained_through,
-            fold_metrics={item["fold"]: item["metrics"] for item in row.fold_metrics},
-            promoted=row.promoted,
-            promotion_reason=row.promotion_reason,
-            checkpoint_hash=row.checkpoint_hash,
-            checkpoint_path=row.checkpoint_path,
-        )
-        if record.model_key != model_key:
-            raise ValueError(f"stored forecast model {model_key} does not match its identity")
-        return record
+        return _record(row)
+
+    def family_models(
+        self, family: ForecastFamily, as_of: datetime
+    ) -> tuple[ForecastModelRecord, ...]:
+        """The family's models with ``trained_through <= as_of``, in this order.
+
+        Two models that share a ``trained_through`` raise, as in ``read_point_in_time``.
+        """
+
+        if as_of != as_of or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        with self._engine.connect() as connection:
+            rows = connection.execute(
+                select(forecast_models)
+                .where(_in_family(family), forecast_models.c.trained_through <= as_of)
+                .order_by(forecast_models.c.trained_through)
+            ).all()
+        if len({row.trained_through for row in rows}) != len(rows):
+            raise ValueError("ambiguous model family: several models share trained_through")
+        return tuple(_record(row) for row in rows)
 
     def read_point_in_time(
         self,
@@ -232,15 +270,7 @@ class ForecastRepository:
 
         if as_of != as_of or as_of.utcoffset() is None:
             raise ValueError("as_of must be timezone-aware")
-        eligible_models = and_(
-            forecast_models.c.model_name == family.model_name,
-            forecast_models.c.model_version == family.model_version,
-            forecast_models.c.target_name == family.target_name,
-            forecast_models.c.horizon_sessions == family.horizon_sessions,
-            forecast_models.c.feature_set_hash == family.feature_set_hash,
-            forecast_models.c.config_hash == family.config_hash,
-            forecast_models.c.trained_through < as_of,
-        )
+        eligible_models = and_(_in_family(family), forecast_models.c.trained_through < as_of)
         if promoted_only:
             eligible_models = and_(eligible_models, forecast_models.c.promoted.is_(True))
         statement = (

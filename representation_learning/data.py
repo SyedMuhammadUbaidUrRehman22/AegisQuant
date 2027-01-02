@@ -117,6 +117,7 @@ def build_windowed_dataset(
     *,
     feature_names: Sequence[str] = DEFAULT_SEQUENCE_FEATURES,
     sequence_length: int = DEFAULT_SEQUENCE_LENGTH,
+    labelled: bool = True,
 ) -> WindowedDataset:
     """Pool ``FeatureRepository.read_as_of`` rows into samples sorted by origin, then instrument.
 
@@ -127,6 +128,10 @@ def build_windowed_dataset(
     sample contributes none. Five consecutive zero returns make the log RMS undefined; that raises
     rather than being floored, because a floor would inject an arbitrary extreme value into an MSE
     on logs, and a week of identical adjusted closes usually means stale prices.
+
+    ``labelled=False`` is for forecasts at the latest sessions, whose labels are not known yet. It
+    includes every origin up to ``as_of``. All labels are then placeholders, so never fit or score
+    on them.
     """
 
     names = tuple(feature_names)
@@ -158,28 +163,33 @@ def build_windowed_dataset(
         first_row = _first_complete(~np.isnan(values).any(axis=1), instrument_id)
         first_return = _first_complete(~np.isnan(returns), instrument_id)
         start = max(first_row + sequence_length - 1, first_return + horizon - 1)
-        stop = len(stamps) - horizon  # Exclusive: the last origin with a complete label.
+        # Exclusive: the last origin, or the last one with a complete label.
+        stop = len(stamps) - horizon if labelled else len(stamps)
         if start >= stop:
             continue
         log_rms = _log_rms(returns)  # Entry i covers returns i..i+H-1.
         trailing = log_rms[start - horizon + 1 : stop - horizon + 1]
-        future = log_rms[start + 1 : stop + 1]
+        future = log_rms[start + 1 : stop + 1] if labelled else np.zeros(stop - start)
         undefined = np.isneginf(trailing) | np.isneginf(future)
         if undefined.any():
             raise ValueError(
                 f"instrument {instrument_id} has {horizon} consecutive zero returns near "
                 f"{stamps[start + int(np.argmax(undefined))]}; log RMS volatility is undefined"
             )
-        times = stamps.tz_localize(None).to_numpy().astype("datetime64[ns]")
+        times: TimeArray = stamps.tz_localize(None).to_numpy().astype("datetime64[ns]")
         rolled = sliding_window_view(values, sequence_length, axis=0).transpose(0, 2, 1)
         windows.append(rolled[start - sequence_length + 1 : stop - sequence_length + 1])
         targets.append(future)
         persistence.append(trailing)
         instruments.append(np.full(stop - start, instrument_id, dtype=np.int64))
         origins.append(times[start:stop])
-        label_ends.append(times[start + horizon : stop + horizon])
+        label_ends.append(
+            times[start + horizon : stop + horizon]
+            if labelled
+            else times[start:stop] + np.timedelta64(1, "ns")
+        )
     if not windows:
-        raise ValueError("no instrument has enough history for one labelled sample")
+        raise ValueError("no instrument has enough history for one sample")
 
     all_instruments, all_origins = np.concatenate(instruments), np.concatenate(origins)
     order = np.lexsort((all_instruments, all_origins))

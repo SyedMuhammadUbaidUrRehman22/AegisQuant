@@ -41,6 +41,18 @@ def test_as_of_excludes_future_bars_and_future_mutation_cannot_change_history() 
     assert all(row.feature_as_of <= row.bar_end_at <= cutoff for row in baseline)
 
 
+def test_a_start_leaves_out_earlier_rows_and_changes_nothing_else() -> None:
+    bars = _bars()
+    # The volatility window then has digits that a shorter history would change.
+    bars["adjusted_close"] *= 1.0 + 0.013 * (bars.index.to_numpy() % 7)
+    cutoff, start = (datetime(2024, 3, day, 21, tzinfo=UTC) for day in (5, 3))
+    every = compute_features(bars, as_of=cutoff)
+    assert compute_features(bars, as_of=cutoff, start=start) == tuple(
+        row for row in every if row.bar_end_at >= start
+    )
+    assert compute_features(bars, as_of=start, start=cutoff) == ()
+
+
 def test_warmup_and_cross_instrument_alignment_are_explicit() -> None:
     rows = compute_features(_bars(), as_of=datetime(2024, 3, 31, tzinfo=UTC))
     simple = [
