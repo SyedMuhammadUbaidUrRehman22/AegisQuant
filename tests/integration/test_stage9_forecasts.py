@@ -41,6 +41,9 @@ LAST = SESSIONS - 1
 # sessions to train and 40 to validate, the first model is trained. Then one follows every 50.
 TRAINED = (138, 188, 238, 288)
 YEAR = 50
+# Stage 4 forecasts a year at once, and the run each session on its own. On some processors, like
+# those of GitHub, the last digits of a 32-bit number depend on that.
+ROUNDING = 1e-6
 # The runner will ask on every 21st session.
 DATES = (*range(100, LAST, 21), LAST)
 Stored = tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]
@@ -145,10 +148,11 @@ def test_models_are_those_of_stage_4_but_judged_by_earlier_years(
     same = mine[: len(theirs)]
     for key in ("instrument_id", "bar_end_at"):
         assert [row[key] for row in same] == [row[key] for row in theirs]
-    # Stage 4 forecasts a year at once, and this run each session on its own. On some processors,
-    # the last digits of a 32-bit number depend on that.
     np.testing.assert_allclose(
-        [row["forecast"] for row in same], [row["forecast"] for row in theirs], rtol=0, atol=1e-6
+        [row["forecast"] for row in same],
+        [row["forecast"] for row in theirs],
+        rtol=0,
+        atol=ROUNDING,
     )
     # Every session after the first training has a forecast, and 21 of them are in the last year.
     assert [row["bar_end_at"] for row in mine[::2]] == [
@@ -159,8 +163,11 @@ def test_models_are_those_of_stage_4_but_judged_by_earlier_years(
     results = evaluated[0].fold_metrics
     assert all(item.fold_metrics == results for item in evaluated)
     assert [list(item.fold_metrics) for item in models] == [[], [0], [0, 1], [0, 1, 2]]
-    assert models[3].fold_metrics[0] == results[0] and models[3].fold_metrics[1] == results[1]
-    assert models[3].fold_metrics[2] != results[2]  # Five sessions were not over yet.
+    judged = models[3].fold_metrics
+    for year in (0, 1):
+        assert judged[year] == pytest.approx(results[year], rel=0, abs=ROUNDING)
+    # Five sessions were not over yet, which changes much more than rounding.
+    assert abs(judged[2]["mse"] - results[2]["mse"]) > 100 * ROUNDING
     assert not models[0].promoted
     assert models[0].promotion_reason == "no results of earlier models yet"
 
